@@ -6,7 +6,7 @@
 # of phel-lang + symfony/console. `make play` is the default CMD;
 # `-it` keeps the terminal in raw mode so ANSI render + key input
 # work the same as a host run.
-FROM php:8.5-cli-alpine
+FROM php:8.6-cli-alpine
 
 RUN apk add --no-cache git unzip bash && \
     curl -sS https://getcomposer.org/installer | php -- \

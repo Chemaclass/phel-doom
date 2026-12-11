@@ -63,51 +63,98 @@
     ;; cannot post a time.
     (is (= 90 (:fastest-victory-s s)))))
 
-;; --- persistence ----------------------------------------------------
+(defn- scores-file []
+  (str (php/getenv "HOME") "/.phel-doom-scores.json"))
 
-(deftest test-no-scores-file-reads-as-empty
-  ;; First launch: nothing on disk yet, and the end screen still has a
-  ;; bests block to draw.
+(deftest test-no-scores-file-reads-as-empty-book
   (with-temp-home
    (fn []
-     (is (= empty-scores (load-scores)) "a missing file reads as empty scores"))))
+     (is (= {:campaigns {} :legacy nil} (load-scores))))))
 
-(deftest test-a-runs-bests-survive-a-relaunch
-  ;; What the player actually cares about: finish a run, quit, come
-  ;; back, and the bests are still there. Goes through the file, not
-  ;; through merge-run, so a broken write path cannot pass.
+(deftest test-campaign-bests-survive-a-relaunch
   (with-temp-home
    (fn []
-     (update-scores! 12 3 45 false)
-     (let [reloaded (load-scores)]
-       (is (= 12 (:best-kills reloaded)) "best kills survive a relaunch")
-       (is (= 3  (:best-level reloaded)) "deepest level survives a relaunch"))
-     ;; A later, worse run must not erase the record on disk either.
-     (update-scores! 2 1 10 false)
-     (is (= 12 (:best-kills (load-scores))) "a worse run does not overwrite the record"))))
+     (let [book (update-scores! :normal 12 3 45 false)]
+       (is (= book (load-scores)))
+       (is (= 12 (get-in book [:campaigns :normal :best-kills])))
+       (is (= 3 (get-in book [:campaigns :normal :best-level]))))
+     (update-scores! :normal 2 1 10 false)
+     (is (= 12 (get-in (load-scores) [:campaigns :normal :best-kills]))))))
+
+(deftest test-level-ten-retry-does-not-overwrite-campaign-time
+  (with-temp-home
+   (fn []
+     (update-scores! :normal 30 10 300 true)
+     (let [before (php/file_get_contents (scores-file))
+           book   (update-scores! nil 5 10 10 true)]
+       (is (= 300 (get-in book [:campaigns :normal :fastest-victory-s])))
+       (is (= before (php/file_get_contents (scores-file))))
+       (is (= book (load-scores)))))))
+
+(deftest test-practice-death-and-victory-do-not-create-score-file
+  (with-temp-home
+   (fn []
+     (foreach [victory? [false true]]
+       (is (= {:campaigns {} :legacy nil}
+              (update-scores! nil 100 10 10 victory?)))
+       (is (not (php/file_exists (scores-file))))))))
+
+(deftest test-practice-death-does-not-change-existing-score-file
+  (with-temp-home
+   (fn []
+     (update-scores! :normal 30 5 90 false)
+     (let [before (php/file_get_contents (scores-file))]
+       (update-scores! nil 100 9 10 false)
+       (is (= before (php/file_get_contents (scores-file))))))))
+
+(deftest test-campaign-records-are-isolated-by-difficulty
+  (with-temp-home
+   (fn []
+     (update-scores! :normal 30 10 300 true)
+     (update-scores! :hard 50 10 400 true)
+     (let [book (load-scores)]
+       (is (= 300 (get-in book [:campaigns :normal :fastest-victory-s])))
+       (is (= 400 (get-in book [:campaigns :hard :fastest-victory-s])))
+       (is (= 30 (get-in book [:campaigns :normal :best-kills])))
+       (is (= 50 (get-in book [:campaigns :hard :best-kills])))))))
+
+(deftest test-old-flat-records-survive-as-legacy-after-a-new-campaign
+  (with-temp-home
+   (fn []
+     (php/file_put_contents (scores-file)
+                            "{\"best-kills\":42,\"best-level\":10,\"fastest-victory-s\":180}")
+     (let [legacy {:best-kills 42 :best-level 10 :fastest-victory-s 180}]
+       (is (= legacy (:legacy (load-scores))))
+       (let [book (update-scores! :hard 5 2 90 false)]
+         (is (= legacy (:legacy book)))
+         (is (= 5 (get-in book [:campaigns :hard :best-kills])))
+         (is (= book (load-scores))))))))
+
+(deftest test-practice-preserves-an-old-score-file-byte-for-byte
+  (with-temp-home
+   (fn []
+     (let [contents "{\"best-kills\":42,\"best-level\":10,\"fastest-victory-s\":180}"]
+       (php/file_put_contents (scores-file) contents)
+       (update-scores! nil 5 10 10 true)
+       (is (= contents (php/file_get_contents (scores-file))))))))
+
+(deftest test-malformed-score-file-reads-as-empty-book
+  (with-temp-home
+   (fn []
+     (php/file_put_contents (scores-file) "not json")
+     (is (= {:campaigns {} :legacy nil} (load-scores))))))
 
 (deftest test-write-failure-is-recorded-not-swallowed
-  ;; An unwritable HOME throws away every run's bests. The write cannot
-  ;; throw (that would interrupt play), so the failure has to be
-  ;; observable instead; run-play reports it once after teardown. Same
-  ;; contract as the settings file.
   (with-temp-home
    (fn []
-     (update-scores! 1 1 1 false)
-     (is (= false (scores-write-failed?)) "a writable HOME records no failure")
+     (update-scores! :normal 1 1 1 false)
+     (is (= false (scores-write-failed?)))
      (let [dir (php/getenv "HOME")]
-       ;; Remove the file FIRST: writing to an existing file needs no
-       ;; directory write permission, so chmod-ing first would prove
-       ;; nothing.
-       (php/unlink (str dir "/.phel-doom-scores.json"))
-       (php/chmod dir 0500)                       ; read + execute, no write
-       ;; The failing write emits a PHP warning by design (src/ carries
-       ;; no `@` suppression). Silence it so CI output stays readable;
-       ;; the recorded flag is what this test is about.
+       (php/unlink (scores-file))
+       (php/chmod dir 0500)
        (let [prev (php/error_reporting 0)]
-         (update-scores! 5 2 20 false)
+         (update-scores! :normal 5 2 20 false)
          (php/error_reporting prev))
-       (php/chmod dir 0700)                       ; restore so cleanup works
-       (is (= true (scores-write-failed?)) "an unwritable HOME is recorded"))
-     ;; Leave the flag clean for any later test in this process.
-     (update-scores! 1 1 1 false))))
+       (php/chmod dir 0700)
+       (is (= true (scores-write-failed?))))
+     (update-scores! :normal 1 1 1 false))))

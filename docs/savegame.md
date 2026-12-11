@@ -8,7 +8,7 @@ Saves live at `$HOME/.phel-doom/saves/slot-<n>.json`. The directory is created o
 
 `handle-save-load` runs in the game loop after the pure `tick-world` and shows a 1.2 s HUD cue: `SAVED`, `SAVE FAILED`, `LOADED` or `NO SAVE`.
 
-A load replaces the world, while `adopt-loaded-world` keeps the live `:settings` and `:settings-cursor` (#279). This preserves session preferences and prevents the next resume from saving stale settings.
+`adopt-loaded-world` keeps the live `:settings` and `:settings-cursor` (#279). A successful load stamps `:quick-loaded?` on the level so the run counts as [practice](scores.md). F5 leaves this marker out of the save. A failed load leaves the current run intact.
 
 ## Codec
 

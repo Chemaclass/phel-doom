@@ -1,12 +1,19 @@
 # High scores
 
-`src/io/scores.phel` stores three records as JSON in `$HOME/.phel-doom-scores.json`:
+Each difficulty has its own campaign records. Start at level 1 without assists to qualify. A death can update best kills and deepest level. Only a victory can set the fastest time.
+
+A late start, a retry on a later level, a successful quick-load, `--god`, `--armory` or `--full-map` makes the run practice. Practice, demo playback and the showcase leave the score file untouched. A failed load preserves eligibility. A new attempt at level 1 with the starting loadout can qualify again under the same options.
+
+The result uses the difficulty of the level you finished. If a quick-load changes difficulty, the practice screen shows the loaded level's records.
+
+`src/io/scores.phel` reads and writes `$HOME/.phel-doom-scores.json`. An old file has no difficulty, so its values stay separate under `legacy` when the next campaign saves.
 
 ```json
 {
-  "best-kills": 42,
-  "best-level": 10,
-  "fastest-victory-s": 180
+  "campaigns": {
+    "normal": {"best-kills": 42, "best-level": 10, "fastest-victory-s": 300}
+  },
+  "legacy": {"best-kills": 19, "best-level": 10, "fastest-victory-s": 180}
 }
 ```
 
@@ -14,9 +21,9 @@
 - `best-level`: deepest level reached.
 - `fastest-victory-s`: shortest run, in seconds, that cleared the last level (L10); 0 until the first victory.
 
-`update-scores! kills level survived-s victory?` loads the file, merges the run with `merge-run`, writes the result and returns the records for the end screen. A victory sets `fastest-victory-s` if it beats the record or no record exists.
+`update-scores! difficulty kills level survived-s victory?` reads all records. A nil difficulty skips the write. Otherwise `merge-run` updates just the selected difficulty. The end screen shows that difficulty's bests and labels older scores as legacy.
 
-A missing or malformed file reads as zeros. A failed write does not interrupt play: `scores-write-failed?` records it, and the game reports it on exit.
+A missing or malformed file starts with no records. A failed write leaves the game playable. The game checks `scores-write-failed?` on exit and reports the failure.
 
 ## Run summary + grade (end screen)
 

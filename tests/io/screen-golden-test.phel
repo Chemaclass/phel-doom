@@ -44,7 +44,9 @@
   (f)
   (norm (php/ob_get_clean)))
 
-(def- scores {:best-kills 42 :best-level 7 :fastest-victory-s 930})
+(def- scores {:difficulty :normal :practice? false
+              :bests {:best-kills 42 :best-level 7 :fastest-victory-s 930}
+              :legacy nil})
 
 (def- summary {:accuracy 61 :secrets-found 3 :secrets-total 5
                :damage-taken 12 :kills-by-weapon {:shotgun 9 :pistol 4}
@@ -62,12 +64,43 @@
          (php/md5 (captured (fn [] (render-settings! 120 30 default-settings 0)))))))
 
 (deftest test-end-screens-pinned
-  (is (= "a0d1f8523cdb23a59fa8ae2d3d68629d"
+  (is (= "8f589c9d940f2b099621cc1b751cd94c"
          (php/md5 (captured (fn [] (render-death-screen 120 30 42 930 7 "cyberdemons" scores summary))))))
-  (is (= "30ae12a45aab16ca6b1c12523539ad2e"
+  (is (= "f741aaecf2a6b0f841128f9606666124"
          (php/md5 (captured (fn [] (render-victory-screen 120 30 42 930 10 "the final" scores summary))))))
   (is (= "569aab96825945b8515cc6b68ed99bce"
          (php/md5 (captured (fn [] (render-intermission-screen 120 30 3 "cacodemons" 12 1 2 754)))))))
+
+(deftest test-end-record-category-and-replay-fit-short-terminals
+  (foreach [render-end [render-death-screen render-victory-screen]]
+    (foreach [practice? [false true]]
+      (foreach [[width height] [[80 8] [40 12] [80 16] [80 24] [120 30] [120 40]]]
+        (let [record    (assoc scores :difficulty :nightmare :practice? practice?)
+              out       (captured (fn [] (render-end width height 3 10 10 "the final" record summary)))
+              positions #php[]]
+          (is (str/contains? out (if practice? "PRACTICE" "CAMPAIGN")))
+          (is (str/contains? out "NIGHTMARE"))
+          (is (str/contains? out "r new  R same  q quit"))
+          (php/preg_match_all "/\x1b\[([0-9]+);[0-9]+H/" out positions)
+          (foreach [row (php/aget positions 1)]
+            (is (php/<= (php/intval row) height))))))))
+
+(deftest test-end-record-bests-keep-the-difficulty-and-legacy-separate
+  (foreach [render-end [render-death-screen render-victory-screen]]
+    (let [legacy {:best-kills 99 :best-level 9 :fastest-victory-s 300}
+          record (assoc scores :practice? true :legacy legacy)
+          out    (captured (fn [] (render-end 80 24 3 10 10 "the final" record summary)))]
+      (foreach [text ["PRACTICE" "NORMAL" "CAMPAIGN BESTS" "LEGACY BESTS"
+                      "best kills:   42" "best level:   7" "best time:    15:30"
+                      "best kills:   99" "best level:   9" "best time:    5:00"
+                      "r new  R same  q quit"]]
+        (is (str/contains? out text) text)))))
+
+(deftest test-end-record-without-legacy-does-not-show-a-legacy-heading
+  (let [out (captured (fn [] (render-victory-screen 80 24 3 300 10 "the final" scores summary)))]
+    (is (str/contains? out "CAMPAIGN"))
+    (is (str/contains? out "NORMAL"))
+    (is (not (str/contains? out "LEGACY")))))
 
 (deftest test-in-game-overlays-pinned
   (is (= "e88719a9bb22852c15763442ef4e4984"

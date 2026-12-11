@@ -99,7 +99,7 @@ Delivery is synchronous, never mid-render, per [io-boundaries](../.agnostic-ai/r
 `run-levels` branches on them:
 
 - `:next-level`: show the intermission card, then build the next level with the carried state.
-- `:victory` / `:game-over`: update the scores file, show the end screen with the run summary ([scores.md](scores.md)).
+- `:victory` / `:game-over` show the end screen with the run summary. Only eligible attempts update [campaign records](scores.md). The loop carries `:campaign?` in the run stats across levels, outside the saved world.
 - `:restart`: level 1, fresh seed, fresh loadout.
 
 ## Run transitions (issue #470)

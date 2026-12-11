@@ -20,8 +20,6 @@
 
 (def end-box-width-floor "Smallest readable box at very narrow vw."   22)
 
-(def end-compact-rows    "rows below this drop separators + best-row block." 20)
-
 (defn- end-pad
   "Right-pad `text` with spaces up to `width` visible columns."
   [text width]
@@ -89,60 +87,73 @@
     :else         "\e[90;1m"))
 
 (defn- best-rows
-  "Tiny 3-line block summarising the persisted best scores."
   [scores width]
-  [(str "\e[2;93m" (end-row-text (str "   best kills:   " (:best-kills scores)) width) "\e[0m")
-   (str "\e[2;93m" (end-row-text (str "   best level:   " (:best-level scores)) width) "\e[0m")
-   (str "\e[2;93m" (end-row-text (str "   best time:    "
-                                      (best-victory-cell (:fastest-victory-s scores)))
-                                 width) "\e[0m")])
+  [(str "\e[93m" (end-row-text (str "   best kills:   " (or (:best-kills scores) 0)) width) "\e[0m")
+   (str "\e[93m" (end-row-text (str "   best level:   " (or (:best-level scores) 0)) width) "\e[0m")
+   (str "\e[93m" (end-row-text (str "   best time:    "
+                                    (best-victory-cell (or (:fastest-victory-s scores) 0)))
+                               width) "\e[0m")])
 
 (defn- end-rows
-  "Compose the interior row list for either variant. `title` is the
-   one-line centred banner SGR-painted by the caller; `did-what` is
-   the past-tense phrase under the run stats (`died on` / `cleared`).
-   Compact mode (when the terminal is too short) drops the leading
-   blank-line padding, the best-scores block, and most separators —
-   keeps the box tall enough to read even on a 12-row split."
   [title-sgr title did-what kills survived-s level level-name scores summary rows width]
-  (let [bl              (end-row-text "" width)
-        compact-layout? (php/< rows end-compact-rows)
-        stat            (fn [text] (str "\e[97m" (end-row-text (str "  " text) width) "\e[0m"))
-        ;; Run-summary panel (issue #202): accuracy %, secrets (only when
-        ;; the run had any), and the letter rank centred + colour-coded.
-        wkl             (if summary (weapon-kills-line (:kills-by-weapon summary)) "")
-        sum-rows        (if summary
-                          (vec (concat
-                                [(stat (str "accuracy: " (:accuracy summary) "%"))]
-                                (if (php/> (or (:secrets-total summary) 0) 0)
-                                  [(stat (str "secrets:  " (:secrets-found summary)
-                                              "/" (:secrets-total summary)))]
-                                  [])
-                                [(stat (str "damage:   " (or (:damage-taken summary) 0)))]
-                                (if (php/=== wkl "")
-                                  []
-                                  [(stat (str "by: " wkl))])
-                                [(end-centre (str "RANK  " (:grade summary)) width
-                                             (grade-sgr (:grade summary)))]))
-                          [])]
+  (let [bl            (end-row-text "" width)
+        budget        (php/max 0 (php/- rows 2))
+        difficulty    (php/strtoupper (name (or (:difficulty scores) :normal)))
+        category      (end-centre (str (if (:practice? scores) "PRACTICE" "CAMPAIGN") " - " difficulty)
+                                  width "\e[93;1m")
+        heading       (if (php/< budget 3)
+                        [category]
+                        [(end-centre title width title-sgr) category])
+        replay        [(end-centre "r new  R same  q quit" width "\e[97;1m")]
+        stat          (fn [text] (str "\e[97m" (end-row-text (str "  " text) width) "\e[0m"))
+        run-rows      (vec (take (php/max 0 (php/- budget (count heading) (count replay)))
+                                 [(stat (str did-what " L" level " " level-name))
+                                  (stat (str "kills:    " kills))
+                                  (stat (str "time:     " (format-duration survived-s)))]))
+        available     (php/max 0 (php/- budget (count heading) (count run-rows) (count replay)))
+        best-block    (vec (concat
+                            [:sep (end-centre (str difficulty " CAMPAIGN BESTS") width "\e[93;1m")]
+                            (best-rows (:bests scores) width)))
+        show-bests?   (php/<= (count best-block) available)
+        after-bests   (if show-bests? (php/- available (count best-block)) available)
+        legacy-block  (if (:legacy scores)
+                        (vec (concat
+                              [:sep (end-centre "LEGACY BESTS" width "\e[97;1m")]
+                              (best-rows (:legacy scores) width)))
+                        [])
+        show-legacy?  (php/<= (count legacy-block) after-bests)
+        after-legacy  (if show-legacy? (php/- after-bests (count legacy-block)) after-bests)
+        wkl           (if summary (weapon-kills-line (:kills-by-weapon summary)) "")
+        sum-rows      (if summary
+                        (vec (concat
+                              [:sep (stat (str "accuracy: " (:accuracy summary) "%"))]
+                              (if (php/> (or (:secrets-total summary) 0) 0)
+                                [(stat (str "secrets:  " (:secrets-found summary)
+                                            "/" (:secrets-total summary)))]
+                                [])
+                              [(stat (str "damage:   " (or (:damage-taken summary) 0)))]
+                              (if (php/=== wkl "")
+                                []
+                                [(stat (str "by: " wkl))])
+                              [(end-centre (str "RANK  " (:grade summary)) width
+                                           (grade-sgr (:grade summary)))]))
+                        [])
+        show-summary? (php/<= (count sum-rows) after-legacy)
+        after-summary (if show-summary? (php/- after-legacy (count sum-rows)) after-legacy)
+        credits       (if (php/>= after-summary 3)
+                        [:sep
+                         (str "\e[2;97m" (end-row-text "  phel-doom by Chemaclass" width) "\e[0m")
+                         (str "\e[2;97m" (end-row-text "  written in Phel Lang" width) "\e[0m")]
+                        [])
+        padding?      (php/>= (php/- after-summary (count credits)) 2)]
     (vec (concat
-          (if compact-layout? []  [bl])
-          [(end-centre title width title-sgr)]
-          (if compact-layout? [:sep] [bl :sep bl])
-          [(stat (str did-what " L" level " " level-name))
-           (stat (str "kills:    " kills))
-           (stat (str "time:     " (format-duration survived-s)))]
-          sum-rows
-          (if compact-layout?
-            [:sep]
-            (concat [bl :sep bl] (best-rows scores width) [bl :sep bl]))
-          [(end-centre "r new  R same  q quit" width "\e[97;1m")]
-          (if compact-layout?
-            []
-            [bl :sep bl
-             (str "\e[2;97m" (end-row-text "  phel-doom by Chemaclass" width) "\e[0m")
-             (str "\e[2;97m" (end-row-text "  written in Phel Lang"    width) "\e[0m")
-             bl])))))
+          (if padding? [bl] [])
+          heading run-rows
+          (if show-summary? sum-rows [])
+          (if show-bests? best-block [])
+          (if show-legacy? legacy-block [])
+          replay credits
+          (if padding? [bl] [])))))
 
 (defn- death-rows [kills survived-s level level-name scores summary rows width]
   (end-rows "\e[91;1m" "YOU DIED" "died on"  kills survived-s level level-name scores summary rows width))
@@ -369,10 +380,9 @@
                        w)))
 
 (defn render-death-screen
-  "Centred YOU DIED box on a dark-red wash. Shows this run + the
-   persisted bests from the scores file. Box width adapts to `cols`
-   (capped 22..36) and switches to a compact layout when `rows`
-   drops below `end-compact-rows` so tiny terminals still fit."
+  "Show the run category, difficulty and results on a dark-red wash.
+   Keep the category and replay controls visible in short terminals.
+   Campaign bests and legacy results occupy separate blocks."
   [cols rows kills survived-s level level-name scores summary]
   (let [w (end-box-width-for cols)]
     (render-end-screen cols rows "\e[48;5;52m"

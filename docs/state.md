@@ -109,6 +109,7 @@ It also fills `:lives`, `:backpack-level`, `:owned-weapons`, `:switches` and the
 | `:sfx` | every tick step | Queue of `{:name :vol}` cues, reset each tick, played by the loop |
 | `:scene-rows`, `:scene-cols` | game loop | The view size the hitscan gates project against |
 | `:save-flash-secs`, `:save-flash-msg` | `handle-save-load` | `SAVED` / `LOADED` / `NO SAVE` cue |
+| `:quick-loaded?` | `adopt-loaded-world` | True after a successful load until the level ends. Run stats keep the rest of the attempt in practice. |
 | `:reload-ready-secs` | `tick-world` | `READY!` cue after a reload |
 | `:silence-tick?` | `tick-scare` | One-frame audio-silence cue |
 | `:hints-seen` | `note-hint-progress` | Moved / turned / fired so far |

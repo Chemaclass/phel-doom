@@ -1,67 +1,54 @@
-(ns phel-doom.io.scores)
-
-;; ---------------------------------------------------------------------
-;; High-score persistence in $HOME/.phel-doom-scores.json.
-;;
-;; Three running bests are tracked:
-;;   :best-kills         most kills in any single run
-;;   :best-level         deepest level reached in any single run
-;;   :fastest-victory-s  shortest time to clear the final level (nil/0
-;;                       if no victory yet)
-;;
-;; The file is plain JSON so a user can inspect or wipe it without any
-;; tooling. Neither load nor save throws — we'd rather lose a score than
-;; block a game from running — but a failed save is recorded in
-;; `write-failed` and reported once at exit, so the loss is not silent.
-;; ---------------------------------------------------------------------
+(ns phel-doom.io.scores
+  (:require phel-doom.core.difficulty :refer [difficulty-choices]))
 
 (def empty-scores
-  {:best-kills        0
-   :best-level        0
-   :fastest-victory-s 0})
+  {:best-kills 0 :best-level 0 :fastest-victory-s 0})
+
+(def- empty-book {:campaigns {} :legacy nil})
 
 (defn- scores-path []
   (str (or (php/getenv "HOME") ".") "/.phel-doom-scores.json"))
 
-(defn- read-int [arr field fallback]
-  (let [v (php/aget arr field)]
-    (if (or (nil? v) (php/=== v false)) fallback (php/intval v))))
+(defn- read-bests [data]
+  (when (php/is_array data)
+    (reduce-kv (fn [scores field fallback]
+                 (let [value (php/aget data (name field))]
+                   (assoc scores field (if (php/is_numeric value) (php/intval value) fallback))))
+               {} empty-scores)))
+
+(defn- read-campaigns [data]
+  (if (php/is_array data)
+    (reduce (fn [campaigns difficulty]
+              (let [bests (read-bests (php/aget data (name difficulty)))]
+                (if bests (assoc campaigns difficulty bests) campaigns)))
+            {} difficulty-choices)
+    {}))
 
 (defn load-scores
-  "Read the persisted scores file, returning empty-scores when missing
-   or malformed."
+  "Read campaign bests by difficulty. Old flat files have no known difficulty."
   []
-  (let [path (scores-path)]
-    (if (php/file_exists path)
-      (let [content (php/file_get_contents path)]
-        (if (or (php/=== content false) (php/=== content ""))
-          empty-scores
-          (let [data (php/json_decode content true)]
-            (if (php/is_array data)
-              {:best-kills        (read-int data "best-kills"        0)
-               :best-level        (read-int data "best-level"        0)
-               :fastest-victory-s (read-int data "fastest-victory-s" 0)}
-              empty-scores))))
-      empty-scores)))
+  (let [path (scores-path)
+        raw  (when (php/is_file path) (php/file_get_contents path))
+        data (when raw (php/json_decode raw true))]
+    (cond
+      (not (php/is_array data))                                                        empty-book
+      (php/array_key_exists "campaigns" data)
+      {:campaigns (read-campaigns (php/aget data "campaigns"))
+       :legacy (read-bests (php/aget data "legacy"))}
+      (some (fn [field] (php/array_key_exists (name field) data)) (keys empty-scores))
+      (assoc empty-book :legacy (read-bests data))
+      :else                                                                            empty-book)))
 
-(def- write-failed
-  ;; Set by every write-scores! call. A run's bests are only worth keeping
-  ;; if they reach disk; an unwritable HOME silently discards every record,
-  ;; so the caller reports it once at exit.
-  (atom false))
+(def- write-failed (atom false))
 
 (defn scores-write-failed?
   "True when the last scores write could not reach the file."
   []
   @write-failed)
 
-(defn- write-scores! [scores]
-  (let [arr (php/array)]
-    (php/aset arr "best-kills"        (:best-kills        scores))
-    (php/aset arr "best-level"        (:best-level        scores))
-    (php/aset arr "fastest-victory-s" (:fastest-victory-s scores))
-    (reset! write-failed
-            (php/=== false (php/file_put_contents (scores-path) (php/json_encode arr))))))
+(defn- write-scores! [book]
+  (reset! write-failed
+          (php/=== false (php/file_put_contents (scores-path) (php/json_encode (phel->php book))))))
 
 (defn merge-run
   "Pure merge: fold a finished run's stats (kills, level, survived-s,
@@ -79,10 +66,13 @@
                         (:fastest-victory-s prev))})
 
 (defn update-scores!
-  "Merge this run into the persisted bests and write the file back.
-   Returns the resulting scores so the caller can display them on the
-   end screen alongside the current run."
-  [kills level survived-s victory?]
-  (let [updated (merge-run (load-scores) kills level survived-s victory?)]
-    (write-scores! updated)
-    updated))
+  "Merge a campaign result into its difficulty. Practice runs pass nil and only read."
+  [difficulty kills level survived-s victory?]
+  (let [book (load-scores)]
+    (if (nil? difficulty)
+      book
+      (let [prev    (or (get-in book [:campaigns difficulty]) empty-scores)
+            bests   (merge-run prev kills level survived-s victory?)
+            updated (assoc-in book [:campaigns difficulty] bests)]
+        (write-scores! updated)
+        updated))))

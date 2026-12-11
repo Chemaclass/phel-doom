@@ -258,6 +258,8 @@ Keycard `k` and door `▌` markers are the only minimap glyphs distinguished by 
 
 ### Responsive menus
 
+Death and victory screens reserve space for the result, difficulty and replay keys. Remaining rows go to the run totals, campaign bests, legacy bests and the detailed summary, in that order.
+
 The help menu has a 36 to 44 column interior. Both pages keep navigation and close hints in the header. Info adds whole sections in order, starting with RUN and PLAYER. Controls puts the bindings and compass guide first so both fit at 80x24. The title and both pages share `weapon-slot-range`, derived from `weapon-order`.
 
 Below 38 columns help uses a shorter header and clips long rows to keep the navigation and close keys on screen. Help drops spacer rows below 30 rows. The pause menu drops them below 14 rows.

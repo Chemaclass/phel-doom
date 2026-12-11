@@ -260,7 +260,7 @@ Keycard `k` and door `▌` markers are the only minimap glyphs distinguished by 
 
 The help menu has a 36 to 44 column interior. Both pages keep navigation and close hints in the header. Info adds whole sections in order, starting with RUN and PLAYER. Controls puts the bindings and compass guide first so both fit at 80x24. The title and both pages share `weapon-slot-range`, derived from `weapon-order`.
 
-Help drops spacer rows below 30 rows. The pause menu drops them below 14 rows.
+Below 38 columns help uses a shorter header and clips long rows to keep the navigation and close keys on screen. Help drops spacer rows below 30 rows. The pause menu drops them below 14 rows.
 
 `centred-box-string` is the backstop: it truncates a box taller than the viewport and keeps the closing row. A terminal clamps writes past its last line onto that line, so overflow rows stack (the old 28-row minimum did this on 80x24). `tests/io/screen-golden-test.phel` pins each screen's bytes, its row count, and monotonic shedding.
 

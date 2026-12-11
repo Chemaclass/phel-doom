@@ -18,7 +18,7 @@ For player-facing controls, see [gameplay.md](gameplay.md#controls). This table 
 | `R` `F` `E` | `:reload`, `:action` (secret wall or switch ahead), `:about-face` |
 | `M` `N` `P` `F3` | `:toggle-map`, `:toggle-sound`, `:toggle-pause`, `:toggle-debug` |
 | `H` or `Esc` | `:toggle-help` |
-| `→` / `←` in help | `help-page` reads the horizontal step from `nav-deltas`. Right or D selects Controls, left or A selects Info. |
+| `→` / `←` in help | `help-page` selects Controls on Right or D, Info on Left or A. |
 | `F5` `F9` | `:save` `:load` (slot 1 only) |
 | `Q` | `:quit-request` (asks first, see [game-loop.md](game-loop.md#quitting-and-restarting-issue-454)) |
 | `Enter` or `Space` | `:confirm` (menus) |

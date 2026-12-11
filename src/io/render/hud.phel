@@ -407,17 +407,18 @@
         sgr         (cond active? "\e[1;93m" owned? "\e[97m" :else "\e[2;90m")]
     (str "│" sgr body "\e[40;97m" body-pad "│")))
 
+(defn- fit-help-row [row vw]
+  (let [plain (php/preg_replace "/\\x1b\\[[\\d;]*m/" "" row)]
+    (if (php/<= (php/mb_strlen plain) vw)
+      row
+      (str (php/mb_substr plain 0 (php/max 0 (php/- vw 1))) (php/mb_substr plain -1)))))
+
 (defn help-menu-rows
   "Build bordered help rows for the selected `:help-page` in `stats`.
    Info sections fit in priority order. The controls page keeps bindings
    and the compass explanation together. Navigation stays in the header."
   [vw vh stats]
-  (let [;; Width-adaptive: clamp interior so the whole frame
-        ;; (`w + 2` for the side borders) fits inside `vw`. Floor at
-        ;; help-min-inner-width so the weapon-table columns stay
-        ;; legible — below that the menu just clips off the edge,
-        ;; which is still better than wrapping mid-row.
-        w             (php/max help-min-inner-width
+  (let [w             (php/max help-min-inner-width
                                (php/min help-inner-width (php/- vw 2)))
         bar           (php/str_repeat "─" w)
         blnk          (str "│" (help-pad "" w) "│")
@@ -496,10 +497,13 @@
                           (php/implode "  " (to-array chunks))))
         controls?     (= (:help-page stats) :controls)
         sep           (if (php/< vh 30) [] [blnk])
-        title         (str " " (hud-glyph (boolean (:ascii-glyphs? stats)) :info)
-                           (if controls?
-                             " CONTROLS  ← Info     H/ESC close"
-                             " INFO      → Controls H/ESC close"))
+        title         (cond
+                        (php/< vw 24) (if controls? "← H/ESC close" "→ H/ESC close")
+                        (php/< vw 38) (if controls? "← Info H/ESC close" "→ Controls H/ESC close")
+                        :else         (str " " (hud-glyph (boolean (:ascii-glyphs? stats)) :info)
+                                           (if controls?
+                                             " CONTROLS  ← Info     H/ESC close"
+                                             " INFO      → Controls H/ESC close")))
         header-rows   (vec (concat [(str "┌" bar "┐")] sep
                                    [(str "│\e[1;96m" (help-pad title w) "\e[40;97m│")] sep
                                    [(str "├" bar "┤")] sep))
@@ -554,8 +558,11 @@
                             (let [rs (get blocks i)]
                               (if (php/<= (php/+ (count acc) (count rs) (count closer-rows)) budget)
                                 (recur (php/+ i 1) (vec (concat acc rs)))
-                                acc)))))]
-    (vec (concat body closer-rows))))
+                                acc)))))
+        rows          (vec (concat body closer-rows))]
+    (if (php/< vw (php/+ help-inner-width 2))
+      (mapv (fn [row] (fit-help-row row vw)) rows)
+      rows)))
 
 (defn- centred-box-string
   "Position `rows` (each already `w` interior columns plus its borders)

@@ -349,6 +349,8 @@
    columns aligned on narrow terminals."
   36)
 
+(def weapon-slot-range (str "1 .. " (count weapon-order)))
+
 (defn- length-without-sgr
   "Visible character length of `s` after stripping CSI SGR escapes.
    Used by help-menu-string to align right-border columns when the
@@ -406,15 +408,9 @@
     (str "│" sgr body "\e[40;97m" body-pad "│")))
 
 (defn help-menu-rows
-  "Build the H info overlay as a vector of full-width bordered rows
-   (each `│...│`, or a `┌─┐`/`├─┤`/`└─┘` rule). Sections — run state,
-   player status, weapons table, compass hint, controls — are spliced
-   greedily to fit `vh`. Every interior row is padded to the same width
-   so the right border lines up; `help-menu-string` positions them.
-
-   Pure: reads everything from `stats` so the overlay never reaches
-   back into `world` directly. `stats` carries the same keys frame-stats
-   stamps in commands/play.phel — see that fn for the full list."
+  "Build bordered help rows for the selected `:help-page` in `stats`.
+   Info sections fit in priority order. The controls page keeps bindings
+   and the compass explanation together. Navigation stays in the header."
   [vw vh stats]
   (let [;; Width-adaptive: clamp interior so the whole frame
         ;; (`w + 2` for the side borders) fits inside `vw`. Floor at
@@ -498,31 +494,15 @@
                         (if (php/=== (count chunks) 0)
                           "\e[2;90m(none)\e[22;40;97m"
                           (php/implode "  " (to-array chunks))))
-        ;; Sections built separately so the height-adaptive splice below
-        ;; can drop whole blocks when vh can't fit the full menu.
-        ;;
-        ;; `tight?` drops the blank spacer rows as well, because the
-        ;; blocks alone were not enough: the part of this menu that was
-        ;; never droppable ran to 28 rows, four more than an 80x24
-        ;; terminal - the default nearly everywhere - and the overflow
-        ;; does not simply vanish. A terminal clamps every write past its
-        ;; last line onto that line, so the tail of the WEAPONS table and
-        ;; the closing border all landed on row 24, on top of each other.
-        ;;
-        ;; The threshold is the height at which the spacious layout fits
-        ;; whole (28 rows plus a gutter): anywhere below it, the spacers
-        ;; are what costs you the WEAPONS table, and the compact layout
-        ;; shows the whole panel in 22 rows.
-        tight?        (php/< vh 30)
-        sep           (if tight? [] [blnk])
-        header-rows   (vec (concat
-                            [(str "┌" bar "┐")]
-                            sep
-                            [(str "│\e[1;96m" (help-pad (str "        " (hud-glyph (boolean (get stats :ascii-glyphs?)) :info)
-                                                             "  INFO  (H or ESC to close)") w) "\e[40;97m│")]
-                            sep
-                            [(str "├" bar "┤")]
-                            sep))
+        controls?     (= (:help-page stats) :controls)
+        sep           (if (php/< vh 30) [] [blnk])
+        title         (str " " (hud-glyph (boolean (:ascii-glyphs? stats)) :info)
+                           (if controls?
+                             " CONTROLS  ← Info     H/ESC close"
+                             " INFO      → Controls H/ESC close"))
+        header-rows   (vec (concat [(str "┌" bar "┐")] sep
+                                   [(str "│\e[1;96m" (help-pad title w) "\e[40;97m│")] sep
+                                   [(str "├" bar "┤")] sep))
         run-rows      [(sec "RUN")
                        (bord (str "  level:  " level-n "  " level-name))
                        (bord (str "  kills:  " kills "   streak x" streak))
@@ -543,54 +523,38 @@
                                   (help-pad "" (php/max 0 (php/- w (php/+ 10 (length-without-sgr buffs-str)))))
                                   "│")]))
         weapons-rows  (vec (concat sep [(sec "WEAPONS  ( > = active )")] weapon-rows))
-        compass-rows  (vec (concat
-                            sep
-                            [(sec "COMPASS HINT")
-                             (bord "  Top E S W N strip tints the letter")
-                             (bord "  pointing at your next quest target:")
-                             (bord "    \e[38;5;214;1morange\e[40;97m = exit door")
-                             (bord "    \e[94;1mblue\e[40;97m / \e[91;1mred\e[40;97m / \e[93;1myellow\e[40;97m = keycard")
-                             (bord "  Use it to navigate without the 2D map.")]))
-        controls-rows (vec (concat
-                            sep
-                            [(sec "CONTROLS")
-                             (bord "  w / s         move forward / back")
-                             (bord "  a / d         strafe left / right")
-                             (bord "  SHIFT / x     sprint")
-                             (bord "  ← →           turn left / right")
-                             (bord "  ↑ ↓           look up / down")
-                             (bord "  e             about-face (snap 180)")
-                             (bord "  space / click fire   (mouse turns)")
-                             (bord "  f             action (open secret walls)")
-                             (bord "  r             reload")
-                             (bord "  1 .. 7        switch weapon slot")
-                             (bord "  [ / ] wheel   cycle weapons")
-                             (bord "  m             toggle minimap")
-                             (bord "  n             toggle sound")
-                             (bord "  F3            debug overlay")
-                             (bord "  p             pause + settings")
-                             (bord "  F5 / F9       quick save / load")
-                             (bord "  h / ESC       close this menu")
-                             (bord "  q             quit")]))
+        compass-rows  (vec (concat sep
+                                   [(sec "COMPASS HINT")
+                                    (bord " Follow the coloured letter on")
+                                    (bord " the E S W N strip at the top.")
+                                    (bord "   \e[38;5;214;1morange\e[40;97m = exit door")
+                                    (bord "   \e[94;1mblue\e[40;97m / \e[91;1mred\e[40;97m / \e[93;1myellow\e[40;97m = keycard")
+                                    (bord " Press m to check the map.")]))
+        controls-rows (vec (concat sep
+                                   [(sec "CONTROLS")
+                                    (bord " w/s move           a/d strafe")
+                                    (bord " SHIFT / x sprint   e turn 180°")
+                                    (bord " ←/→ turn           ↑/↓ look")
+                                    (bord " space/click fire   mouse look")
+                                    (bord " f use              r reload")
+                                    (bord (str " " weapon-slot-range " slot   [ ] or wheel cycle"))
+                                    (bord " m map    n sound   F3 debug")
+                                    (bord " p pause/settings   q quit")
+                                    (bord " F5 / F9 quick save / load")
+                                    (bord " Walk into a door to advance.")]))
         closer-rows   (vec (concat sep [(str "└" bar "┘")]))
-        ;; Greedy fit, in page order - which is also priority order. The
-        ;; RUN and PLAYER lines are why you open this mid-fight; CONTROLS
-        ;; is the biggest block and the one a returning player needs
-        ;; least, so it goes first. Leave a 1-row gutter top and bottom.
-        ;; On a tall terminal every block fits and the menu is unchanged.
         budget        (php/max 1 (php/- vh 2))
         blocks        [run-rows player-rows weapons-rows compass-rows controls-rows]
-        ;; Stop at the first block that does not fit rather than skipping
-        ;; it and squeezing a smaller one in behind: COMPASS HINT showing
-        ;; up where the WEAPONS table did not fit reads as the table
-        ;; having gone missing, not as the menu adapting.
-        body          (loop [i 0 acc header-rows]
-                        (if (php/>= i (count blocks))
-                          acc
-                          (let [rs (get blocks i)]
-                            (if (php/<= (php/+ (count acc) (count rs) (count closer-rows)) budget)
-                              (recur (php/+ i 1) (vec (concat acc rs)))
-                              acc))))]
+        ;; Keep whole sections on Info. A short Controls page can still show the first bindings.
+        body          (if controls?
+                        (vec (concat header-rows controls-rows compass-rows))
+                        (loop [i 0 acc header-rows]
+                          (if (php/>= i (count blocks))
+                            acc
+                            (let [rs (get blocks i)]
+                              (if (php/<= (php/+ (count acc) (count rs) (count closer-rows)) budget)
+                                (recur (php/+ i 1) (vec (concat acc rs)))
+                                acc)))))]
     (vec (concat body closer-rows))))
 
 (defn- centred-box-string

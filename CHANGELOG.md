@@ -19,6 +19,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Fixed
 
+- Show all controls and the compass guide on a second help page at 80x24.
 - Improved the Linux console (`TERM=linux`): sub-pixel off and ASCII HUD glyphs by default, no unsupported escapes, and a start-menu note that mouse look is unavailable. The console has 16 colours, so the scene is coarse there.
 
 ## [0.21.0] - 2026-10-26

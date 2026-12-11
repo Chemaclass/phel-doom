@@ -2,7 +2,9 @@
 
 Each difficulty has its own campaign records. Start at level 1 without assists to qualify. A death can update best kills and deepest level. Only a victory can set the fastest time.
 
-A late start, a retry on a later level, a successful quick-load, `--god`, `--armory` or `--full-map` makes the run practice. Practice, demo playback and the showcase leave the score file untouched. A failed load preserves eligibility. Restarting the whole campaign at level 1 resets eligibility under the same options.
+A late start, a retry on a later level, a successful quick-load, `--god`, `--armory` or `--full-map` makes the run practice. Practice, demo playback and the showcase leave the score file untouched. A failed load preserves eligibility. A new attempt at level 1 with the starting loadout can qualify again under the same options.
+
+The result uses the difficulty of the level you finished. If a quick-load changes difficulty, the practice screen shows the loaded level's records.
 
 `src/io/scores.phel` reads and writes `$HOME/.phel-doom-scores.json`. An old file has no difficulty, so its values stay separate under `legacy` when the next campaign saves.
 

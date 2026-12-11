@@ -813,6 +813,7 @@
   (merge
    {flag        true
     :kills      (:kills world)
+    :difficulty (:difficulty world)
     :level      (:level world)
     :level-name (:level-name world)
     :survived-s (php/intval (php/- now t-start))}
@@ -1276,12 +1277,6 @@
 ;; § Run lifecycle (level chain + restart)
 ;; =====================================================================
 
-(defn start-run-stats
-  "Start a new attempt. Only a start on level 1 can count toward campaign records."
-  [level]
-  {:campaign? (= level 1)
-   :fired 0 :hit 0 :secrets-found 0 :secrets-total 0 :dmg 0 :kbw {}})
-
 (defn merge-run-stats
   "Accumulate the level totals and keep the run in practice after a quick-load."
   [carry result]
@@ -1342,7 +1337,9 @@
      [:same seed]         restart re-using the saved seed
    Anything else returns [:quit]."
   [end-fn k t stats result seed options]
-  (let [difficulty (:difficulty options)
+  (let [difficulty (if (valid-difficulty? (:difficulty result))
+                     (:difficulty result)
+                     (:difficulty options))
         category   (record-difficulty stats options)
         book       (update-scores! category k (:level result) t (:victory result))
         scores     {:difficulty difficulty
@@ -1389,6 +1386,13 @@
   {:owned-weapons  (or owned #{:pistol})
    :backpack-level (or bp-level 0)
    :weapon         (or weapon :pistol)})
+
+(defn start-run-stats
+  "A new attempt qualifies only on level 1 with the starting loadout."
+  ([level] (start-run-stats level nil))
+  ([level kit]
+   {:campaign? (and (= level 1) (or (nil? kit) (= kit (retry-loadout nil 0 nil))))
+    :fired 0 :hit 0 :secrets-found 0 :secrets-total 0 :dmg 0 :kbw {}}))
 
 (defn- run-levels
   "Outer loop driving one full run. Each iteration captures a fresh
@@ -1510,16 +1514,14 @@
         (let [[k t stats]     (carry-on carry-kills carry-time carry-stats result)
               [kind new-seed] (handle-end death-loop k t stats result seed options)
               died-on         (or (:level result) 1)
-              ;; A quick-load can switch to L1 while retaining a later level's entry kit.
-              retry-stats     (assoc (start-run-stats died-on)
-                                     :campaign? (and (= died-on 1) (:campaign? stats)))
               ;; The rack survives the death screen (#453); the ammo does
               ;; not - a nil weapon-state means build-world seeds fresh
               ;; mags for the gun that comes back in hand. Fed from THIS
               ;; iteration's bindings (what the level was built with), not
               ;; from `result` (what the player died holding), so the
               ;; same-seed replay rebuilds the identical level.
-              kit             (retry-loadout owned bp-level weapon)]
+              kit             (retry-loadout owned bp-level weapon)
+              retry-stats     (start-run-stats died-on kit)]
           (cond
             ;; r: try the level you died on again with a fresh map.
             (= kind :fresh) (recur died-on max-lives 0 0 retry-stats (rng/fresh-seed) (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings)

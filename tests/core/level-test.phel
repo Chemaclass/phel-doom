@@ -1,8 +1,10 @@
 (ns phel-doom-tests.core.level-test
   (:require phel.test :refer [deftest is])
-  (:require phel-doom.core.level :refer [ammo-box-count armor-shard-count config-for heart-count num-levels build-world place-secret-reward secret-trophies])
-  (:require phel-doom.core.map :refer [door? cell-floor cell-wall cell-door-boss find-door-cell passable?])
+  (:require phel-doom.core.state :refer [new-world new-player])
+  (:require phel-doom.core.level :refer [ammo-box-count armor-shard-count config-for heart-count num-levels build-world opening-angle place-secret-reward secret-trophies])
+  (:require phel-doom.core.map :refer [door? cell-floor cell-wall cell-secret cell-door cell-door-boss find-door-cell passable?])
   (:require phel-doom.core.rng :as rng)
+  (:require phel-doom.core.engine :refer [cast-ray])
   (:require phel-doom.core.combat :as combat)
   (:require phel-doom.core.weapons :as weapons))
 
@@ -21,6 +23,42 @@
       (is (= (map (fn [e] [(:x e) (:y e) (:type e)]) (:enemies a))
              (map (fn [e] [(:x e) (:y e) (:type e)]) (:enemies b)))
           "same enemy spawns"))))
+
+(deftest test-level-one-seed-seven-starts-facing-open-space
+  (rng/seed! 7)
+  (let [world               (build-world 1 10)
+        {:keys [x y angle]} (:player world)]
+    (is (>= (cast-ray (:pgrid world) x y angle) 4.0))
+    (is (= 166923737 (rng/next-raw!)) "the opening view consumes no extra random draw")))
+
+(def opening-corner-grid
+  [[1 1 1 1 1 1 1 1 1]
+   [1 0 1 0 0 0 0 0 1]
+   [1 0 0 0 0 0 0 0 1]
+   [1 0 0 0 0 0 0 0 1]
+   [1 0 0 0 0 0 0 0 1]
+   [1 0 0 0 0 0 0 0 1]
+   [1 1 1 1 1 1 1 1 1]])
+
+(deftest test-opening-view-turns-from-a-near-wall-or-secret
+  (doseq [block :in [cell-wall cell-secret]]
+    (let [grid  (assoc-in opening-corner-grid [1 2] block)
+          world (new-world grid (new-player 1.5 1.5 0.0))]
+      (is (>= (cast-ray (:pgrid world) 1.5 1.5 (opening-angle world)) 4.0)))))
+
+(deftest test-opening-view-keeps-two-clear-tiles
+  (let [world (new-world opening-corner-grid (new-player 6.0 2.5 0.0))]
+    (is (= 0.0 (opening-angle world)))))
+
+(deftest test-opening-view-keeps-a-nearby-exit
+  (let [grid  (assoc-in opening-corner-grid [1 2] cell-door)
+        world (new-world grid (new-player 1.5 1.5 0.0))]
+    (is (= 0.0 (opening-angle world)))))
+
+(deftest test-opening-view-keeps-the-first-longest-heading-in-a-tight-room
+  (let [grid  [[1 1 1 1 1] [1 0 0 0 1] [1 1 1 1 1]]
+        world (new-world grid (new-player 2.5 1.5 (/ php/M_PI 2.0)))]
+    (is (= php/M_PI (opening-angle world)) "west and east both have 1.5 tiles of space")))
 
 (deftest test-build-world-differs-under-different-seed
   (rng/seed! 1)

@@ -1,7 +1,8 @@
 (ns phel-doom.core.level
   (:require phel-doom.core.rng :as rng)
   (:require phel-doom.core.state      :refer [max-backpacks max-lives new-player new-world onboarding-hint-secs with-enemies])
-  (:require phel-doom.core.map        :refer [cell-door lock-cells count-secrets parse-layout place-exit random-grid random-spawn scatter-walls seed-secrets])
+  (:require phel-doom.core.map        :refer [cell-door cell-secret cell-wall lock-cells count-secrets parse-layout place-exit random-grid random-spawn scatter-walls seed-secrets])
+  (:require phel-doom.core.engine     :refer [cast-frame cast-ray])
   (:require phel-doom.core.enemy      :refer [default-wander-fraction promote-wanderers spawn-enemies-mixed])
   (:require phel-doom.core.enemy-ai   :refer [aggression-for])
   (:require phel-doom.core.enemies    :refer [default-lives-for])
@@ -776,6 +777,27 @@
           :count (or es 0)
           :lives (or (:enemy-lives cfg) (default-lives-for t))}]))))
 
+(defn ^float opening-angle
+  "Keep the starting view unless a wall is less than two tiles ahead.
+   Try eight headings for four clear tiles, falling back to the longest view."
+  [^map world]
+  (let [{:keys [x y angle]} (:player world)
+        ;; Column 1 of a two-column cast is straight ahead and identifies the hit even at a corner.
+        view                (cast-frame world 2 1)
+        hit                 (php/aget (:hits view) 1)
+        distance            (php/aget (:dists view) 1)]
+    (if (and (< distance 2.0) (or (= hit cell-wall) (= hit cell-secret)))
+      (loop [i 1 best angle longest distance]
+        (if (= i 8)
+          best
+          (let [heading (+ angle (* i (/ php/M_PI 4.0)))
+                d       (cast-ray (:pgrid world) x y heading)]
+            (cond
+              (>= d 4.0)    heading
+              (> d longest) (recur (inc i) heading d)
+              :else         (recur (inc i) best longest)))))
+      angle)))
+
 (defn build-world
   {:doc "Construct a brand-new world for `level-num` carrying `lives` over
          from the previous level. Walls, enemies, doors, player spawn, and
@@ -814,7 +836,10 @@
          [px py]     spawn
          specs       (normalise-enemies cfg)
          rand-angle  (php/* (rng/int! 360) (php// php/M_PI 180.0))
-         world       (new-world grid (new-player px py rand-angle))
+         initial     (new-world grid (new-player px py rand-angle))
+         world       (if (= lv 1)
+                       (assoc-in initial [:player :angle] (opening-angle initial))
+                       initial)
          spawned     (spawn-enemies-mixed grid specs
                                           enemy-min-spawn-dist px py)
          ;; Nightmare: stamp every spawned enemy so respawn picks the

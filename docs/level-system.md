@@ -25,6 +25,12 @@ Every level gets a random exit (`map/place-exit`), followed by its lock.
 
 Chase speed rises through L9, then drops to 1.6 for the L10 dodging arena. L1 has only imps; later levels include a melee secondary. L6 and L7 each have one caster. L5 has two cybers because five out-gunned the L10 boss.
 
+### Opening view
+
+On level 1, the player keeps the random starting direction unless a wall or secret is less than two tiles straight ahead. A nearby exit stays in view.
+
+If the view is blocked, `opening-angle` tries the other seven directions in clockwise 45-degree steps. It picks the first with four clear tiles. If none qualifies, it keeps the longest view, breaking ties in favour of the first direction checked. This uses no extra random numbers, so the same seed keeps the same map, enemies and pickups.
+
 ### Secrets
 
 `build-world` seeds up to 2 secrets (`map/seed-secrets`) on levels without a `:layout` or lock: L1 and L9. Layouts retain their explicit geometry, and secrets could bypass keycard doors. L10 has two hand-authored secrets. See [map.md](map.md#secret-walls).

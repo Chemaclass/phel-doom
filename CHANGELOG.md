@@ -9,6 +9,10 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ## [Unreleased]
 
+### Added
+
+- Start level 1 facing open space when a nearby wall fills the view.
+
 ### Changed
 
 - Runs on Phel 1.0.0-rc3, with a distinct alias for the core settings namespace.

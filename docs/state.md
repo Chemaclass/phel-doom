@@ -25,6 +25,7 @@ The world is one immutable Phel map, threaded through the loop and replaced ever
  :full-map?   <bool>   ; --full-map: minimap starts revealed
  :paused      <bool>   ; P, H, focus loss
  :help?       <bool>   ; H / Esc panel
+ :help-page   <kw>     ; :info on open, :controls for the key list and compass guide
  :debug?      <bool>   ; F3 perf overlay
  :sound-on    <bool>   ; N
 

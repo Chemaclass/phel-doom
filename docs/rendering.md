@@ -258,6 +258,8 @@ Keycard `k` and door `▌` markers are the only minimap glyphs distinguished by 
 
 ### Responsive menus
 
+Death and victory screens reserve space for the result, difficulty and replay keys. Remaining rows go to the run totals, campaign bests, legacy bests and the detailed summary, in that order.
+
 The H info menu is 44 columns, shrinking to 36. Blocks are added in page order, which is priority order (RUN and PLAYER last longest, CONTROLS goes first), and the first block that does not fit ends the panel. A later, smaller block is never squeezed in: COMPASS HINT where WEAPONS should be reads as a missing table. Under 30 rows the spacers go. The pause menu drops its spacers under 14 rows.
 
 `centred-box-string` is the backstop: it truncates a box taller than the viewport and keeps the closing row. A terminal clamps writes past its last line onto that line, so overflow rows stack (the old 28-row minimum did this on 80x24). `tests/io/screen-golden-test.phel` pins each screen's bytes, its row count, and monotonic shedding.

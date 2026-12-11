@@ -24,7 +24,7 @@
   (:require phel-doom.core.perf     :refer [target-frame-us cap-dims auto-pixel-scale auto-cal-frames])
   (:require phel-doom.core.version  :refer [version])
   (:require phel-doom.core.format   :refer [accuracy-pct run-grade])
-  (:require phel-doom.io.scores   :refer [update-scores! scores-write-failed?])
+  (:require phel-doom.io.scores   :refer [empty-scores update-scores! scores-write-failed?])
   (:require phel-doom.io.render   :refer [render! clear-screen
                                           read-perf-snapshot scene-rows
                                           render-start-menu render-settings!
@@ -796,7 +796,8 @@
 ;; Per-level run-stat snapshot folded into the cumulative carry by
 ;; `merge-run-stats`: accuracy counters + secrets found/total (issue #202).
 (defn- run-stat-fields [^map world]
-  {:shots-fired    (or (:shots-fired world) 0)
+  {:quick-loaded? (boolean (:quick-loaded? world))
+   :shots-fired    (or (:shots-fired world) 0)
    :shots-hit      (or (:shots-hit world) 0)
    :secrets-found  (or (:secrets-found world) 0)
    :secrets-total  (or (:secrets-total world) 0)
@@ -938,16 +939,15 @@
   1.2)
 
 (defn adopt-loaded-world
-  "Pure: graft a quick-loaded `loaded` world onto the live session,
-   carrying the CURRENT world's `:settings` + `:settings-cursor` (#279).
-   Settings are session-global preference, not run state, so a load must
-   keep the live choices rather than the snapshot baked into the save -
-   otherwise the load reverts settings and the next resume persists the
-   stale copy."
+  "Keep live settings on a successful load and mark this level as practice.
+   A missing save leaves the run untouched."
   [current loaded]
-  (assoc loaded
-         :settings (:settings current)
-         :settings-cursor (:settings-cursor current)))
+  (if loaded
+    (assoc loaded
+           :quick-loaded? true
+           :settings (:settings current)
+           :settings-cursor (:settings-cursor current))
+    current))
 
 (defn- handle-save-load
   "F5 saves the current world to the quick-save slot; F9 loads it back
@@ -956,15 +956,13 @@
   [^map world ^map edges]
   (cond
     (:save edges)
-    (let [ok (save-game! world quick-save-slot)]
+    (let [ok (save-game! (dissoc world :quick-loaded?) quick-save-slot)]
       (assoc world :save-flash-secs save-flash-seconds
              :save-flash-msg (if ok "SAVED" "SAVE FAILED")))
     (:load edges)
     (let [loaded (load-game quick-save-slot)]
-      (if loaded
-        (assoc (adopt-loaded-world world loaded)
-               :save-flash-secs save-flash-seconds :save-flash-msg "LOADED")
-        (assoc world :save-flash-secs save-flash-seconds :save-flash-msg "NO SAVE")))
+      (assoc (adopt-loaded-world world loaded)
+             :save-flash-secs save-flash-seconds :save-flash-msg (if loaded "LOADED" "NO SAVE")))
     :else         world))
 
 (defn- next-cal
@@ -1277,17 +1275,18 @@
 ;; § Run lifecycle (level chain + restart)
 ;; =====================================================================
 
-(def- empty-run-stats
-  ;; Cumulative run counters carried across levels (issue #202): total
-  ;; shots fired / hit, secrets found / total, HP damage taken, and a
-  ;; per-weapon kill tally. Reset on restart.
-  {:fired 0 :hit 0 :secrets-found 0 :secrets-total 0 :dmg 0 :kbw {}})
+(defn start-run-stats
+  "Start a new attempt. Only a start on level 1 can count toward campaign records."
+  [level]
+  {:campaign? (= level 1)
+   :fired 0 :hit 0 :secrets-found 0 :secrets-total 0 :dmg 0 :kbw {}})
 
-(defn- merge-run-stats [carry result]
+(defn merge-run-stats [carry result]
   ;; Accumulate every per-level snapshot so the end screen reports the
   ;; whole run: total shots, total secrets found out of total available,
   ;; total HP lost, and per-weapon kills summed across levels.
-  {:fired         (php/+ (:fired carry)         (or (:shots-fired result) 0))
+  {:campaign?     (and (:campaign? carry) (not (:quick-loaded? result)))
+   :fired         (php/+ (:fired carry)         (or (:shots-fired result) 0))
    :hit           (php/+ (:hit carry)           (or (:shots-hit result) 0))
    :secrets-found (php/+ (:secrets-found carry) (or (:secrets-found result) 0))
    :secrets-total (php/+ (:secrets-total carry) (or (:secrets-total result) 0))
@@ -1326,6 +1325,14 @@
     (clear-screen)
     choice))
 
+(defn record-difficulty
+  "Return the difficulty to update, or nil for practice. Options belong to the session."
+  [stats options]
+  (when (and (:campaign? stats)
+             (not (or (:god? options) (:armory? options) (:full-map? options)
+                      (:demo-phase options) (:replay? options))))
+    (:difficulty options)))
+
 (defn- handle-end
   "Show the end screen for `end-fn` (death or victory), persist the
    bests, and translate the player's choice into a vector that
@@ -1333,14 +1340,17 @@
      [:quit]              quit out
      [:fresh]             restart with a fresh PRNG seed
      [:same seed]         restart re-using the saved seed
-   Anything else returns [:quit]. `summary` is the run accuracy/grade
-   panel data (issue #202)."
-  [end-fn k t summary result seed victory?]
-  (let [choice (maybe-restart end-fn k t
-                              (:level result)
-                              (:level-name result)
-                              (update-scores! k (:level result) t victory?)
-                              summary)]
+   Anything else returns [:quit]."
+  [end-fn k t stats result seed options]
+  (let [difficulty (:difficulty options)
+        category   (record-difficulty stats options)
+        book       (update-scores! category k (:level result) t (:victory result))
+        scores     {:difficulty difficulty
+                    :practice? (nil? category)
+                    :bests (or (get-in book [:campaigns difficulty]) empty-scores)
+                    :legacy (:legacy book)}
+        choice     (maybe-restart end-fn k t (:level result) (:level-name result)
+                                  scores (run-summary stats))]
     (cond
       (= choice :restart-same) [:same seed]
       (= choice :restart)      [:fresh]
@@ -1385,7 +1395,7 @@
    PRNG seed before calling build-world so the player can replay the
    SAME map sequence by hitting R on an end screen (fresh seed = lower
    r, same seed = capital R). Lives + kills + time carry across
-   levels; death/victory both update the persisted scores file.
+   levels. Eligible deaths and victories update the campaign records.
 
    `diff` is the difficulty keyword from --difficulty (or nil for
    :normal). `god?` (from --god) stamps :god? on
@@ -1412,7 +1422,7 @@
          lives       max-lives
          carry-kills 0
          carry-time  0
-         carry-stats empty-run-stats
+         carry-stats (start-run-stats level)
          seed        init-seed
          ;; Backpack stack carried across levels (0..max-backpacks).
          ;; Was a boolean before #68 part 3 - swapped to an int so
@@ -1434,31 +1444,33 @@
          ;; reflects mid-run edits; restarts reset to the loaded value.
          settings    init-settings]
     (rng/seed! seed)
-    (let [w0     (build-world level lives bp-level diff owned)
+    (let [w0      (build-world level lives bp-level diff owned)
           ;; God mode + carried user toggles + weapon ammo are
           ;; overlaid on the freshly-built world so build-world
           ;; stays purely about the level itself.
-          w1     (if god? (assoc w0 :god? true) w0)
-          w1a    (if armory? (assoc w1 :armory? true) w1)
-          w1b    (if full-map? (assoc w1a :full-map? true) w1a)
-          w2     (assoc w1b :show-map show-map? :sound-on sound-on?
-                        :settings settings :settings-cursor 0)
-          w3     (if (nil? weapon)
-                   w2
-                   (let [stash  (or wstate (:weapon-state w2))
-                         active weapon
-                         loaded (get stash active
-                                     {:mag (or (:mag w2) 0)
-                                      :reserve (or (:ammo-reserve w2) 0)})]
-                     (assoc w2
-                            :weapon       active
-                            :weapon-state stash
-                            :mag          (:mag loaded)
-                            :ammo-reserve (:reserve loaded))))
+          w1      (if god? (assoc w0 :god? true) w0)
+          w1a     (if armory? (assoc w1 :armory? true) w1)
+          w1b     (if full-map? (assoc w1a :full-map? true) w1a)
+          w2      (assoc w1b :show-map show-map? :sound-on sound-on?
+                         :settings settings :settings-cursor 0)
+          w3      (if (nil? weapon)
+                    w2
+                    (let [stash  (or wstate (:weapon-state w2))
+                          active weapon
+                          loaded (get stash active
+                                      {:mag (or (:mag w2) 0)
+                                       :reserve (or (:ammo-reserve w2) 0)})]
+                      (assoc w2
+                             :weapon       active
+                             :weapon-state stash
+                             :mag          (:mag loaded)
+                             :ammo-reserve (:reserve loaded))))
           ;; Tech-talk showcase: strip subsystems this phase hasn't
           ;; revealed yet. Pure world->world; no-op for normal play.
-          w3d    (if demo-phase (showcase/apply-phase demo-phase w3) w3)
-          result (game-loop w3d max-rows max-cols)]
+          w3d     (if demo-phase (showcase/apply-phase demo-phase w3) w3)
+          options {:difficulty (:difficulty w0) :god? god? :armory? armory?
+                   :full-map? full-map? :demo-phase demo-phase :replay? (demo/replaying?)}
+          result  (game-loop w3d max-rows max-cols)]
       (cond
         (= result :quit)
         nil
@@ -1466,7 +1478,7 @@
         ;; Pause-menu Restart (#203): restart the whole run from L1 with a
         ;; fresh seed, same reset as a fresh end-screen restart.
         (= result :restart)
-        (recur 1 max-lives 0 0 empty-run-stats (rng/fresh-seed) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
+        (recur 1 max-lives 0 0 (start-run-stats 1) (rng/fresh-seed) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
 
         (and (map? result) (:next-level result) (= :quit (intermission-loop result)))
         nil
@@ -1488,16 +1500,19 @@
 
         (and (map? result) (:victory result))
         (let [[k t stats]     (carry-on carry-kills carry-time carry-stats result)
-              [kind new-seed] (handle-end victory-loop k t (run-summary stats) result seed true)]
+              [kind new-seed] (handle-end victory-loop k t stats result seed options)]
           (cond
-            (= kind :fresh) (recur 1 max-lives 0 0 empty-run-stats (rng/fresh-seed) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
-            (= kind :same)  (recur 1 max-lives 0 0 empty-run-stats new-seed 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
+            (= kind :fresh) (recur 1 max-lives 0 0 (start-run-stats 1) (rng/fresh-seed) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
+            (= kind :same)  (recur 1 max-lives 0 0 (start-run-stats 1) new-seed 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
             :else           nil))
 
         (and (map? result) (:game-over result))
         (let [[k t stats]     (carry-on carry-kills carry-time carry-stats result)
-              [kind new-seed] (handle-end death-loop k t (run-summary stats) result seed false)
+              [kind new-seed] (handle-end death-loop k t stats result seed options)
               died-on         (or (:level result) 1)
+              ;; A quick-load can switch to L1 while retaining a later level's entry kit.
+              retry-stats     (assoc (start-run-stats died-on)
+                                     :campaign? (and (= died-on 1) (:campaign? stats)))
               ;; The rack survives the death screen (#453); the ammo does
               ;; not - a nil weapon-state means build-world seeds fresh
               ;; mags for the gun that comes back in hand. Fed from THIS
@@ -1507,10 +1522,10 @@
               kit             (retry-loadout owned bp-level weapon)]
           (cond
             ;; r: try the level you died on again with a fresh map.
-            (= kind :fresh) (recur died-on max-lives 0 0 empty-run-stats (rng/fresh-seed) (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings)
+            (= kind :fresh) (recur died-on max-lives 0 0 retry-stats (rng/fresh-seed) (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings)
             ;; R: replay the exact level you died on (same seed + same
             ;; level number reproduces identical geometry + enemies).
-            (= kind :same)  (recur died-on max-lives 0 0 empty-run-stats new-seed (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings)
+            (= kind :same)  (recur died-on max-lives 0 0 retry-stats new-seed (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings)
             :else           nil))
 
         :else

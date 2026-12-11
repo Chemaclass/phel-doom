@@ -80,7 +80,7 @@ System audio player (`afplay`, `paplay`, `aplay`, `play`), else the terminal bel
 
 ## Persistence
 
-- High scores in `$HOME/.phel-doom-scores.json`: best kills, deepest level, fastest victory. See [scores.md](scores.md).
+- [Campaign records](scores.md) track best kills, deepest level and fastest victory by difficulty.
 - `F5` / `F9` quick-save / load slot 1 to `$HOME/.phel-doom/saves/slot-<n>.json` (slots 1-9). Fog of war re-reveals on load. See [savegame.md](savegame.md).
 - Settings in `$HOME/.phel-doom-settings.json`. See [settings.md](settings.md).
 

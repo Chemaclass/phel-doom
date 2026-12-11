@@ -43,7 +43,7 @@ Generation uses the seeded `rng`, so the same seed produces the same room.
 
 - `(random-grid w h n-blocks)`: bordered room plus `n-blocks` random 1x1 or 2x2 wall blobs. The border is never overwritten. Size and obstacle density are independent knobs.
 - `(scatter-walls grid [sx sy] n)`: the same blobs on an existing grid (fixed-shell levels), then `seal-pockets` walls off any floor cut off from spawn. The floor stays one connected region, the spawn cell stays clear, and pickups, enemies and the exit are never stranded.
-- `(place-exit grid [sx sy])`: floods the floor reachable from spawn and turns one random wall touching it into `cell-door`. Any wall qualifies, an interior pillar or a border edge. `build-world` applies the lock afterwards.
+- `(place-exit grid [sx sy])` floods the floor reachable from spawn and turns one random wall touching it into `cell-door`. An optional third argument lists preferred `[x y]` wall cells. L4 uses this to keep the blue gate in view. If none qualify, the draw uses all walls touching reachable floor. `build-grid` applies the lock afterwards.
 - `(random-spawn grid)`: `[x y]` at the centre of a random floor cell, retrying until one is found.
 - `(parse-layout rows)`: ASCII layout to `{:grid :spawn}`, nil without `@`. Characters: [level-system.md](level-system.md#layouts-layout).
 
@@ -68,7 +68,7 @@ A secret samples the wall texture half a tile out of phase with its neighbours (
 
 ## Switches
 
-Switches are hand-authored (`T` in a `:layout`, L10). The level config lists targets:
+The L4 and L10 layouts mark switches with `T`. The L4 switch opens a shortcut from the key court. L10 lists two switches in its level config.
 
 ```phel
 :switches [{:at [3 14]  :targets [[7 10]]}

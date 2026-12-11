@@ -26,14 +26,6 @@
    the first frame isn't an ambush."
   3.0)
 
-;; ---------------------------------------------------------------------
-;; Hand-authored flat campaign rooms (L2-L8). Each is a flat `:layout`
-;; chamber: walls + spawn + exit (and any keycard-locked door char) live
-;; in the ASCII; the floor is the classic flat ground. Each preserves its
-;; level's identity (name, enemy mix, chase, lock, weapon drop, rough
-;; size) while the geometry stays simple.
-;; ---------------------------------------------------------------------
-
 (def showcase-layout
   "Flat 24x18 chamber for the L2 demon room. Spawn `@` is south-of-centre
    (cell 11, row 15 -> centre 11.5, 15.5). Interior walls (`:walls`) and the
@@ -218,39 +210,35 @@
    "##################################################"])
 
 (def l4-layout
-  "Flat 44x28 hall for the L4 baron room. Spawn `@` is south-of-centre
-   (col 22, row 20 -> centre 22.5, 20.5); the BLUE-locked exit `B` sits on
-   the east wall at the spawn row (row 20, col 43), reachable across the
-   open floor. The blue keycard is seeded at a random open cell
-   (`maybe-spawn-keycard`); every floor cell is reachable, so the key is
-   fetchable wherever it lands."
+  "The blue gate faces the entrance. Two wings lead to the north court.
+   The court switch opens the return passage beside the gate."
   ["############################################"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#.....................@....................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
-   "#..........................................#"
+   "##################.........#################"
+   "##################.........########....#####"
+   "###############..##.......##..##.........###"
+   "###.........###..##.......##..##.........###"
+   "##.......................................###"
+   "##.......................................###"
+   "##.......................................###"
+   "##.......##.###..##.......##..##.##...##.###"
+   "##.......##.###..##.......##..##.##...##.###"
+   "###.........###...............##.........###"
+   "###.........####.............###.........###"
+   "#####....#######........T....######....#####"
+   "#####....##########################....#####"
+   "#####....##########################....#####"
+   "#####....######..##...........#####....#####"
+   "###........####..##.......##..#####....##.##"
+   "#####......####..##.......##..#####....##.##"
+   "##.##......####...............###.........##"
+   "##.........#S#............................##"
+   "##....................@...................##"
+   "##.......##...............................##"
+   "##.......##......................##....##.##"
+   "###........####..##.......##..#####....##.##"
+   "###........####..##.......##..####......####"
+   "###############...............####......####"
+   "#################...........################"
    "############################################"])
 
 (def levels
@@ -269,6 +257,10 @@
 
    Optional:
 
+     :spawn-angle     initial heading in radians
+     :enemy-min-dist  minimum distance between player and enemy spawns
+     :exit-candidates preferred wall cells for the exit
+     :key-spawn       fixed keycard position in world units
      :enemy-lives  override the catalog's :default-lives (single-type only)
      :door-lock    :blue | :red | :yellow — adds a keycard + locked exit
      :layout       vector of ASCII strings (see map/parse-layout) —
@@ -303,16 +295,16 @@
               {:type :demon :count 2}
               {:type :imp   :count 2}]
     :layout l3-layout :walls 18}
-   ;; L4 — the baron stronghold. A flat 44x28 hall with random interior
-   ;; walls, the blue-locked level: the blue-locked exit + the blue keycard
-   ;; are both placed at random reachable spots. Keeps the L4 identity (name,
-   ;; baron+demon mix, chase 1.4, blue lock, chainsaw drop) with imp fodder
-   ;; added so the big hall isn't sparse.
    {:enemy :baron :chase 1.4 :name "barons" :door-lock :blue :theme :moss
     :enemies [{:type :baron :count 3}
               {:type :demon :count 4}
               {:type :imp   :count 2}]
-    :layout l4-layout :walls 34}
+    :layout l4-layout
+    :exit-candidates [[21 14] [22 14] [23 14]]
+    :key-spawn [22.5 6.5]
+    :spawn-angle (/ (- 0 php/M_PI) 2.0)
+    :enemy-min-dist 6.0
+    :switches [{:at [24 12] :targets [[25 13] [25 14] [26 13] [26 14]]}]}
    ;; L5 — the cyberdemon arena. A flat 30x26 arena with random interior
    ;; walls, red-locked: the red-locked exit + keycard are placed at random
    ;; reachable spots. Keeps the L5 identity (name, cyber+imp mix, chase 1.6,
@@ -705,16 +697,13 @@
           (map vector cells kws))))
 
 (defn- maybe-spawn-keycard
-  "Drop one keycard at a random open cell when the level is locked
-   by a colour the player can pick up (`:blue` / `:red`). The
-   `:boss` lock has no physical key — combat grants it on boss
-   death — so no card spawns."
-  [grid colour]
+  "Place a physical key at the authored point or a random floor cell."
+  [grid colour key-spawn]
   (cond
     (php/=== colour nil)   []
     (php/=== colour :boss) []
     :else
-    (let [[kx ky] (random-spawn grid)]
+    (let [[kx ky] (or key-spawn (random-spawn grid))]
       [{:x kx :y ky :colour colour}])))
 
 (defn- spawn-ammo-boxes
@@ -735,7 +724,7 @@
    `map/scatter-walls` (which seals any cut-off pocket so the floor stays
    connected), UNLESS it pins `:switches` (whose target cells are
    hand-placed). `map/place-exit` then drops ONE random reachable exit door
-   on any wall, locked per `:door-lock` - the way out differs every run."
+   on a wall, preferring `:exit-candidates` when supplied."
   [cfg]
   (let [{:keys [grid spawn]}
         (if (:layout cfg)
@@ -749,7 +738,7 @@
         varied               (if (and (:layout cfg) (not (:switches cfg)) (:walls cfg))
                                (scatter-walls grid spawn (:walls cfg))
                                grid)]
-    {:grid  (lock-the-door (place-exit varied spawn) (:door-lock cfg))
+    {:grid  (lock-the-door (place-exit varied spawn (:exit-candidates cfg)) (:door-lock cfg))
      :spawn spawn}))
 
 (defn- normalise-enemies
@@ -835,13 +824,13 @@
                        (:grid built))
          [px py]     spawn
          specs       (normalise-enemies cfg)
-         rand-angle  (php/* (rng/int! 360) (php// php/M_PI 180.0))
-         initial     (new-world grid (new-player px py rand-angle))
+         angle       (or (:spawn-angle cfg) (php/* (rng/int! 360) (php// php/M_PI 180.0)))
+         initial     (new-world grid (new-player px py angle))
          world       (if (= lv 1)
                        (assoc-in initial [:player :angle] (opening-angle initial))
                        initial)
          spawned     (spawn-enemies-mixed grid specs
-                                          enemy-min-spawn-dist px py)
+                                          (or (:enemy-min-dist cfg) enemy-min-spawn-dist) px py)
          ;; Nightmare: stamp every spawned enemy so respawn picks the
          ;; shorter delay range AND the :max-concurrent cap is bypassed
          ;; (see core/enemy.phel/tick-one). Other difficulties get no
@@ -875,7 +864,7 @@
             :soulspheres   (maybe-spawn-soulsphere grid)
             :armor-shards  (spawn-armor-shards grid (armor-shard-count cfg))
             :backpacks     (maybe-spawn-backpack grid lv pack)
-            :keycards      (maybe-spawn-keycard grid lock)
+            :keycards      (maybe-spawn-keycard grid lock (:key-spawn cfg))
             :weapon-pickups (maybe-spawn-weapon-pickups grid lv (or owned #{:pistol}))
             :door-lock     lock
             ;; Visual theme kw (render resolves it to a floor gradient

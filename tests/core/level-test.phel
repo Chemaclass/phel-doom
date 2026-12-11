@@ -2,9 +2,9 @@
   (:require phel.test :refer [deftest is])
   (:require phel-doom.core.state :refer [new-world new-player])
   (:require phel-doom.core.level :refer [ammo-box-count armor-shard-count config-for heart-count num-levels build-world opening-angle place-secret-reward secret-trophies])
-  (:require phel-doom.core.map :refer [door? cell-floor cell-wall cell-secret cell-door cell-door-boss find-door-cell passable?])
+  (:require phel-doom.core.map :refer [door? cell-floor cell-wall cell-secret cell-door cell-door-blue cell-door-boss find-door-cell passable? toggle-switch])
   (:require phel-doom.core.rng :as rng)
-  (:require phel-doom.core.engine :refer [cast-ray])
+  (:require phel-doom.core.engine :refer [cast-ray cast-frame])
   (:require phel-doom.core.combat :as combat)
   (:require phel-doom.core.weapons :as weapons))
 
@@ -134,10 +134,6 @@
     (is (= "the final" (:level-name w)))))
 
 (deftest test-build-world-counts-secrets-for-l10
-  ;; L10 carries the only hand-authored secrets in the catalog (2
-  ;; inside the central pillar's inner walls). :secrets-total + a
-  ;; zeroed :secrets-found land on the world so the HUD can paint
-  ;; progress and play.phel can bump found-count on each reveal.
   (let [w (build-world 10 5)]
     (is (= 2 (:secrets-total w)))
     (is (= 0 (:secrets-found w)))))
@@ -429,34 +425,35 @@
     (is (= 15.5 (:y (:player w))))))
 
 ;; ---------------------------------------------------------------------
-;; Progression invariant: every level (1..10, incl. the L10 boss room) must
-;; expose EXACTLY ONE exit door, REACHABLE from spawn, placed at a RANDOM
-;; spot that moves with the seed - so finding the way out is gameplay and no
-;; run can dead-end. map/place-exit owns this; layouts are geometry only.
-;; (L2 once shipped a layout with no door at all and stranded the run.)
+;; Every level needs one reachable exit whose position varies with the seed.
 ;; ---------------------------------------------------------------------
 
-(defn- exit-doors
-  "Every exit-door cell (via `map/door?`) in `grid` as `[x y reachable?]`,
-   where `reachable?` is whether the cell borders a floor cell reachable
-   from (sx, sy) by 4-way walking over floor. Test-only BFS."
-  [grid sx sy]
-  (let [h    (count grid)
-        wd   (count (first grid))
-        seen (php/array)
+(defn- floor-distances [grid sx sy]
+  (let [seen (php/array)
         q    (php/array (php/array sx sy))
         at   (fn [x y] (let [row (get grid y)] (when (some? row) (get row x))))]
-    (php/aset seen (str sx "," sy) true)
+    (php/aset seen (str sx "," sy) 0)
     (loop [i 0]
       (when (php/< i (php/count q))
         (let [c (php/aget q i) cx (php/aget c 0) cy (php/aget c 1)]
           (foreach [d [[1 0] [-1 0] [0 1] [0 -1]]]
             (let [nx (php/+ cx (get d 0)) ny (php/+ cy (get d 1)) k (str nx "," ny)]
               (when (and (php/=== cell-floor (at nx ny)) (php/=== nil (php/aget seen k)))
-                (php/aset seen k true)
+                (php/aset seen k (inc (php/aget seen (str cx "," cy))))
                 (php/array_push q (php/array nx ny))))))
         (recur (php/+ i 1))))
-    (let [seen? (fn [x y] (php/=== true (php/aget seen (str x "," y))))]
+    seen))
+
+(defn- route-distance [grid [sx sy] [x y]]
+  (php/aget (floor-distances grid sx sy) (str x "," y)))
+
+(defn- exit-doors
+  "Every exit and whether it borders a floor cell reachable from spawn."
+  [grid sx sy]
+  (let [h    (count grid)
+        wd   (count (first grid))
+        seen (floor-distances grid sx sy)]
+    (let [seen? (fn [x y] (some? (php/aget seen (str x "," y))))]
       (loop [y 0 acc []]
         (if (php/>= y h)
           acc
@@ -497,8 +494,6 @@
                                 (php/intval (:y (:player world))))]
           (is (= 1 (count ds)) (str "level " lv " has exactly one exit door"))
           (is (true? (get (first ds) 2)) (str "level " lv " exit is reachable from spawn"))
-          ;; Varied room: EVERY level scatters random interior walls, so no
-          ;; room is a bare box (L2 included).
           (is (php/> (interior-wall-count grid) 0) (str "level " lv " has interior walls"))
           (php/array_push positions (str (get (first ds) 0) "," (get (first ds) 1)))))
       ;; Random: the exit is not pinned to one spot across seeds.
@@ -570,3 +565,61 @@
       (is (php/<= (php/intdiv floor-count (php/max 1 es)) 220)
           (str "level " n " is populated for its size ("
                floor-count " floor cells, " es " enemies)")))))
+
+(deftest test-level-four-repeats-the-gate-and-spawns-for-the-same-seed
+  (rng/seed! 7)
+  (let [a (build-world 4 10)]
+    (rng/seed! 7)
+    (let [b (build-world 4 10)]
+      (is (= (:grid a) (:grid b)))
+      (is (= (:keycards a) (:keycards b)))
+      (is (= (:enemies a) (:enemies b))))))
+
+(deftest test-level-four-gate-and-key-across-fifty-seeds
+  (let [doors (php/array)]
+    (foreach [seed (range 1 51)]
+      (rng/seed! seed)
+      (let [world  (build-world 4 10)
+            player (:player world)
+            door   (find-door-cell (:grid world))
+            frame  (cast-frame world 80 1)]
+        (is (= [44 28] [(:width world) (:height world)]))
+        (is (= [22.5 20.5] [(:x player) (:y player)]))
+        (is (= [{:x 22.5 :y 6.5 :colour :blue}] (:keycards world)))
+        (is (contains? #{[21 14] [22 14] [23 14]} door))
+        (is (php/in_array cell-door-blue (:hits frame) true) (str "gate visible on seed " seed))
+        (php/array_push doors (first door))))
+    (is (= 3 (php/count (php/array_unique doors))))))
+
+(deftest test-level-four-either-wing-leads-to-the-key
+  (rng/seed! 1)
+  (let [grid       (:grid (build-world 4 10))
+        close-wing (fn [g xs] (reduce (fn [m x] (assoc-in m [13 x] cell-wall)) g xs))]
+    (is (some? (route-distance (close-wing grid (range 5 9)) [22 20] [22 6])) "east wing")
+    (is (some? (route-distance (close-wing grid (range 35 39)) [22 20] [22 6])) "west wing")))
+
+(deftest test-level-four-switch-opens-a-shorter-return-route
+  (rng/seed! 1)
+  (let [world      (build-world 4 10)
+        grid       (:grid world)
+        [door-x _] (find-door-cell grid)
+        approach   [door-x 15]
+        opened     (toggle-switch grid (:switches world) 24 12)
+        before     (route-distance grid [22 6] approach)
+        after      (route-distance opened [22 6] approach)]
+    (is (some? before))
+    (is (some? after))
+    (is (< after before))
+    (foreach [[x y] [[25 13] [25 14] [26 13] [26 14]]]
+      (is (= cell-floor (get-in opened [y x]))))))
+
+(deftest test-level-four-secret-is-optional-and-cannot-unlock-the-gate
+  (rng/seed! 1)
+  (let [world (build-world 4 10)
+        grid  (:grid world)
+        [x y] (find-door-cell grid)]
+    (is (= cell-secret (get-in grid [19 12])))
+    (is (= 1 (:secrets-total world)))
+    (is (some? (route-distance grid [22 20] [22 6])))
+    (is (not (passable? grid #{} x y)))
+    (is (passable? grid #{:blue} x y))))

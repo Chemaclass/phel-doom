@@ -4,7 +4,7 @@
   (:require phel-doom.core.enemy  :refer [new-enemy])
   (:require phel-doom.core.level  :refer [build-world])
   (:require phel-doom.core.rng    :as rng)
-  (:require phel-doom.commands.play  :refer [tick-world resumed-pause? step-pause-menu
+  (:require phel-doom.commands.play  :refer [tick-world frame-stats resumed-pause? step-pause-menu
                                              apply-mouse-look clamp-frame-ms adopt-loaded-world
                                              start-run-stats merge-run-stats record-difficulty
                                              poll-size? resize-poll-frames restart-show-map?
@@ -707,3 +707,36 @@
         w  (tick-world w0 "" 0.016 (assoc no-edges :next-weapon true))]
     (is (= :pistol (:weapon w)))
     (is (= nil (:msg-text w)))))
+
+(deftest test-help-page-switching-freezes-the-world
+  (let [world    (new-world open-grid (new-player 5.0 5.0 0.0))
+        opened   (tick-world world "h" 0.016 (assoc no-edges :toggle-help true))
+        controls (tick-world opened "\e[C" 0.5 no-edges)
+        info     (tick-world controls "\e[D" 0.5 no-edges)]
+    (is (= :info (:help-page opened)))
+    (is (= :controls (:help-page controls)))
+    (is (= :info (:help-page info)))
+    (is (:paused controls))
+    (is (:paused (tick-world controls "p" 0.5 (assoc no-edges :toggle-pause true))))
+    (is (= (:player world) (:player (tick-world controls "e" 0.5 (assoc no-edges :about-face true)))))
+    (is (= (:player world) (:player info)))))
+
+(deftest test-help-close-discards-navigation-and-held-movement
+  (let [world  (assoc (new-world open-grid (new-player 5.0 5.0 0.0))
+                      :paused true :help? true :help-page :controls
+                      :moves {:fwd 0.2 :turn-right 0.2})
+        closed (tick-world world "\e[Ch" 0.016 (assoc no-edges :toggle-help true))]
+    (is (not (:paused closed)))
+    (is (= (:player world) (:player closed)))
+    (is (= 0.0 (get-in closed [:moves :fwd])))
+    (is (= 0.0 (get-in closed [:moves :turn-right])))))
+
+(deftest test-help-page-change-redraws-a-paused-frame
+  (let [info     {:paused true :help? true :help-page :info}
+        controls (assoc info :help-page :controls)]
+    (is (game-frame-redraw? controls 24 80 false [info 24 80 false]))))
+
+(deftest test-help-page-passes-through-frame-stats
+  (let [world (assoc (new-world open-grid (new-player 5.0 5.0 0.0))
+                     :paused true :help? true :help-page :controls)]
+    (is (= :controls (:help-page (frame-stats world 60 16.0))))))

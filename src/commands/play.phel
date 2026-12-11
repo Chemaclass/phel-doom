@@ -4,7 +4,7 @@
   (:require phel-doom.core.state :refer [advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? toggle-switch])
   (:require phel-doom.glue.controls :refer [wheel-weapon-step refresh-from-keys key-states rising-edges
-                                            initial-key-snapshot nav-deltas mouse-aim])
+                                            initial-key-snapshot help-page nav-deltas mouse-aim])
   (:require phel-doom.core.physics  :refer [apply-physics tick-heartbeat tick-blood-drops tick-stamina])
   (:require phel-doom.core.engine   :refer [mark-visible-cells])
   (:require phel-doom.core.pickups :refer [tick-pickups])
@@ -240,7 +240,7 @@
                              (not (quit-confirmed? after-focus true)))
                       (arm-quit-menu after-focus)
                       after-focus)
-        after-pause (if (:toggle-pause edges)
+        after-pause (if (and (:toggle-pause edges) (not (:help? after-quit)))
                       ;; Pausing ON opens the navigable pause MENU (#203):
                       ;; reset its cursor + screen so P always lands on the
                       ;; top menu, not whatever sub-page was last open.
@@ -253,17 +253,14 @@
         after-map   (if (:toggle-map edges) (toggle-map after-pause) after-pause)
         after-sound (if (:toggle-sound edges) (toggle-sound after-map) after-map)
         after-debug (if (:toggle-debug edges) (toggle-debug after-sound) after-sound)
-        ;; H + ESC both fire :toggle-help. Couples to pause: opening
-        ;; the info menu freezes the game so the player can read it;
-        ;; closing un-freezes. If the player already P-paused, then
-        ;; H, then H again, the game un-pauses on the second H
-        ;; (acceptable — they can re-press P to keep it frozen).
         after-help  (if (:toggle-help edges)
-                      (-> after-debug
-                          (update :help? not)
-                          (assoc :paused (not (:help? after-debug))))
+                      (let [opening? (not (:help? after-debug))]
+                        (assoc after-debug :help? opening? :paused opening?
+                               :help-page :info :moves empty-moves))
                       after-debug)]
-    (if (:about-face edges) (about-face after-help) after-help)))
+    (if (and (:about-face edges) (not (:help? world)) (not (:help? after-help)))
+      (about-face after-help)
+      after-help)))
 
 ;; =====================================================================
 ;; § Settings page (issue #107)
@@ -493,6 +490,9 @@
   ;; via io/sound, gated on :sound-on.
   (let [w0 (assoc (handle-toggles world edges) :sfx [])]
     (cond
+      ;; Consume the whole input batch on close, including any last arrow repeat.
+      (:toggle-help edges)                     w0
+      (:help? w0)                              (assoc w0 :help-page (help-page (:help-page w0) pressed))
       (:paused w0)                             w0
       ;; Hit-stop: a meaty kill stamped `:hit-stop-secs` last frame.
       ;; Freeze the whole gameplay step (no physics / AI / shooting)
@@ -508,7 +508,7 @@
       ;; false positives), so stick with sequential let bindings.
       :else
       (let [w1   (refresh-from-keys w0 pressed)
-            ;; Weapon swap (1-8) routes through weapons/switch-weapon
+            ;; Weapon swap (1-7) routes through weapons/switch-weapon
             ;; — no-op when the player is mid-reload so the lockout
             ;; can't be skipped.
             w1a  (cond
@@ -662,6 +662,7 @@
      :difficulty   (or (:difficulty world) :normal)
      :god?         (boolean (:god? world))
      :help?        (boolean (:help? world))
+     :help-page    (:help-page world)
      :held-keys      (or (:held-keys world) #{})
      :door-lock      (:door-lock world)
      :secrets-total  (or (:secrets-total world) 0)

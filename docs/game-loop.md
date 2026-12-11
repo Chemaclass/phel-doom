@@ -29,9 +29,9 @@
 
 `(tick-world world keys dt edges)` is a pure frame transition that returns the next world. The game loop and tests call it the same way.
 
-It first applies `handle-toggles` (focus loss, quit request, pause, minimap, sound, debug, help, about-face) and resets `:sfx` to `[]`. Toggles run before the pause check, so `P`, `H`, `Esc` and `F3` work while paused. Then:
+It first applies `handle-toggles` (focus loss, quit request, pause, minimap, sound, debug, help, about-face) and resets `:sfx` to `[]`. Toggles run before the pause check. While help is open, `P` and about-face are ignored. Opening or closing help clears held movement and consumes that frame's input so a repeated arrow cannot turn the player on resume.
 
-1. Paused: return.
+1. While paused, update `:help-page` if help is open and return. A page change reaches `frame-stats` and triggers a redraw.
 2. `:hit-stop-secs` > 0 (a heavy kill): decay it and return. The frozen frame holds the muzzle flash and blood.
 3. Otherwise run the pipeline:
 

@@ -1063,3 +1063,64 @@
       (is (= (:grid first-world) (:grid retry)))
       (is (= (:escape first-world) (:escape retry)))
       (is (= 0 (get-in retry [:escape :stage]))))))
+
+(deftest test-endless-starts-with-a-finite-first-wave
+  (let [world (level/build-endless :normal)]
+    (is (= [true 1 1 0 0.0] [(:endless world) (:level world) (:wave world) (:completed-waves world) (:recovery world)]))
+    (is (contains? (:owned-weapons world) :chainsaw))
+    (is (pos? (count (:enemies world))))))
+
+(defn- clear-endless-roster [world]
+  (update world :enemies (fn [es] (mapv (fn [e] (assoc e :alive false :lives 0)) es))))
+
+(deftest test-endless-continues-past-wave-ten-with-bounded-actors
+  (rng/seed! 42)
+  (loop [world (assoc (level/build-endless :normal) :lives 6 :ammo-reserve 0)
+         n     1]
+    (when (<= n 25)
+      (let [cleared   (level/advance-wave (assoc (clear-endless-roster world) :ammo-boxes [{:x 1 :y 1}] :projectiles [{}]) 0.0)
+            paused    (level/advance-wave (assoc cleared :paused true) 10.0)
+            next-wave (level/advance-wave cleared 3.0)]
+        (is (= n (:wave world)))
+        (is (<= 1 (count (:enemies world)) 20))
+        (is (= n (:completed-waves cleared)))
+        (is (empty? (:projectiles cleared)))
+        (is (empty? (:ammo-boxes next-wave)))
+        (is (= 3.0 (:recovery cleared)))
+        (is (= (:recovery cleared) (:recovery paused)))
+        (is (= (+ n 1) (:wave next-wave)))
+        (is (= n (:completed-waves next-wave)))
+        (is (= 6 (:lives next-wave)))
+        (is (= (:owned-weapons world) (:owned-weapons next-wave)))
+        (is (> (:ammo-reserve next-wave) 0))
+        (is (or (< n 17) (>= (count (set (map :type (:enemies next-wave)))) 4)))
+        (recur next-wave (+ n 1))))))
+
+(deftest test-endless-last-enemy-and-player-death-does-not-credit-or-start-a-wave
+  (let [world (assoc (clear-endless-roster (level/build-endless :normal)) :lives 0)
+        after (level/advance-wave world 100.0)]
+    (is (= world after))
+    (is (= 0 (:completed-waves after)))
+    (is (= 1 (:wave after)))))
+
+(deftest test-endless-retry-starts-over-with-no-campaign-exit-or-pickups
+  (let [world (level/build-endless :hard)
+        retry (level/build-endless :hard)]
+    (is (= [1 0 0.0] [(:wave retry) (:completed-waves retry) (:recovery retry)]))
+    (is (= :hard (:difficulty retry)))
+    (is (nil? (find-door-cell (:grid world))))
+    (is (empty? (:keycards world)))
+    (is (empty? (:weapon-pickups world)))
+    (is (empty? (:ammo-boxes world)))
+    (is (nil? (:door-lock world)))))
+
+(deftest test-endless-difficulty-scales-roster-and-replenishes-reserve
+  (rng/seed! 42)
+  (let [easy     (level/build-endless :easy)
+        hard     (level/build-endless :hard)
+        spent    (assoc (clear-endless-roster hard) :ammo-reserve 0)
+        cleared  (level/advance-wave spent 0.0)
+        refilled (level/advance-wave cleared 3.0)]
+    (is (< (count (:enemies easy)) (count (:enemies hard))))
+    (is (= 50 (:ammo-reserve refilled)))
+    (is (= (:lives spent) (:lives refilled)))))

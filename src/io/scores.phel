@@ -40,6 +40,16 @@
             {} difficulty-choices)
     {}))
 
+(defn- read-endless [data]
+  (if (php/is_array data)
+    (reduce (fn [records difficulty]
+              (let [value (php/aget data (name difficulty))]
+                (if (and (php/is_int value) (php/> value 0))
+                  (assoc records difficulty value)
+                  records)))
+            {} difficulty-choices)
+    {}))
+
 (defn- read-daily-results [data]
   (if (php/is_array data)
     (reduce (fn [versions version]
@@ -84,14 +94,16 @@
     (cond
       (not (php/is_array data))                                                        empty-book
       (php/array_key_exists "campaigns" data)
-      (let [book       {:campaigns (read-campaigns (php/aget data "campaigns"))
-                        :legacy (read-bests (php/aget data "legacy"))}
-            times      (read-level-times (php/aget data "level-times"))
-            daily      (read-daily-results (php/aget data "daily-results"))
-            milestones (read-milestones (php/aget data "milestones"))
-            with-times (if (empty? times) book (assoc book :level-times times))
-            with-daily (if (empty? daily) with-times (assoc with-times :daily-results daily))]
-        (if (empty? milestones) with-daily (assoc with-daily :milestones milestones)))
+      (let [book        {:campaigns (read-campaigns (php/aget data "campaigns"))
+                         :legacy (read-bests (php/aget data "legacy"))}
+            times       (read-level-times (php/aget data "level-times"))
+            daily       (read-daily-results (php/aget data "daily-results"))
+            milestones  (read-milestones (php/aget data "milestones"))
+            endless     (read-endless (php/aget data "endless"))
+            with-times  (if (empty? times) book (assoc book :level-times times))
+            with-daily  (if (empty? daily) with-times (assoc with-times :daily-results daily))
+            with-awards (if (empty? milestones) with-daily (assoc with-daily :milestones milestones))]
+        (if (empty? endless) with-awards (assoc with-awards :endless endless)))
       (some (fn [field] (php/array_key_exists (name field) data)) (keys empty-scores))
       (assoc empty-book :legacy (read-bests data))
       :else                                                                            empty-book)))
@@ -141,6 +153,24 @@
                             [] ids)]
          [(when-not (empty? awards) (assoc book :milestones (into earned awards))) awards]))
      [])))
+
+(defn endless-best [difficulty]
+  (get-in (load-scores) [:endless difficulty]))
+
+(defn record-endless! [difficulty completed assisted?]
+  (let [previous (endless-best difficulty)]
+    (if (or assisted? (not (contains? (set difficulty-choices) difficulty))
+            (not (php/is_int completed)) (php/<= completed 0))
+      previous
+      (:best
+       (update-book!
+        (fn [book]
+          (let [path    [:endless difficulty]
+                old     (get-in book path)
+                better? (or (nil? old) (> completed old))
+                best    (if better? completed old)]
+            [(when better? (assoc-in book path best)) {:best best}]))
+        {:best previous})))))
 
 (defn daily-best [daily]
   (when (some? daily)

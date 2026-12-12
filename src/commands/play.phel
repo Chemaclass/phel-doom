@@ -3,7 +3,7 @@
   (:require phel.string :as str)
   (:require phel-doom.core.state :refer [activate-relay advance-boss-phase advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle escape-cue tick-escape shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? switch-on? toggle-switch])
-  (:require phel-doom.glue.controls :refer [continue-pressed? daily-pressed? milestones-pressed? milestone-action wheel-weapon-step refresh-from-keys key-states rising-edges
+  (:require phel-doom.glue.controls :refer [continue-pressed? end-action endless-pressed? daily-pressed? milestones-pressed? milestone-action wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
   (:require phel-doom.core.physics  :refer [apply-physics tick-heartbeat tick-blood-drops tick-stamina])
   (:require phel-doom.core.engine   :refer [mark-visible-cells])
@@ -20,15 +20,15 @@
   (:require phel-doom.io.demo     :as demo)
   (:require phel-doom.demo.phases :as showcase)
   (:require phel-doom.core.rng    :as rng)
-  (:require phel-doom.core.level    :refer [build-campaign-world num-levels place-secret-reward supply-relays])
+  (:require phel-doom.core.level    :refer [advance-wave build-endless build-campaign-world num-levels place-secret-reward supply-relays])
   (:require phel-doom.core.perf     :refer [target-frame-us cap-dims auto-pixel-scale auto-cal-frames])
   (:require phel-doom.core.version  :refer [version])
   (:require phel-doom.core.format   :refer [accuracy-pct run-grade])
-  (:require phel-doom.io.scores   :refer [empty-scores load-scores award-milestones! utc-date daily-best update-daily! update-level-time! update-scores! scores-write-failed?])
+  (:require phel-doom.io.scores   :refer [record-endless! empty-scores load-scores award-milestones! utc-date daily-best update-daily! update-level-time! update-scores! scores-write-failed?])
   (:require phel-doom.io.render   :refer [render! clear-screen
                                           read-perf-snapshot scene-rows
                                           render-start-menu render-awards! render-milestones! render-settings!
-                                          render-death-screen render-victory-screen
+                                          render-endless-screen render-death-screen render-victory-screen
                                           render-intermission-screen])
   (:require phel-doom.io.input    :refer [init-input! restore! sync-gpm! drain-keys rearm-mouse! terminal-program terminal-type linux-console? start-menu-notice mouse-usable? install-signal-handlers! install-resize-handler! resized? resize-armed? interrupted?]))
 
@@ -387,7 +387,7 @@
   (let [p       (:player world)
         stepped (update world :enemies advance (:grid world) (:pgrid world) (:x p) (:y p) dt
                         (or (:chase-speed world) 0.75)
-                        (not (boss-down? world)))]
+                        (not (or (:endless world) (boss-down? world))))]
     ;; Wake cue (#460): a monster noticing you was silent, so the first
     ;; sign of an ambush was taking the hit. One cue for the nearest
     ;; enemy that woke this frame, not one per enemy - a room waking at
@@ -626,7 +626,7 @@
             ;; the tick).
             w13b  (decay-hud-timer w13 :save-flash-secs dt)
             w13c  (decay-hud-timer w13b :reload-ready-secs dt)]
-        (advance-game-time w13c dt)))))
+        (advance-game-time (if (:endless w13c) (advance-wave w13c dt) w13c) dt)))))
 
 ;; =====================================================================
 ;; § Per-frame IO + stats
@@ -667,7 +667,10 @@
                       "PHASE TWO: side passages open"))
         term      (terminal-type)
         subpixel? (not (php/=== false (:subpixel (:settings world))))]
-    {:fps         fps
+    {:wave (:wave world)
+     :opponents (when (:endless world) (count (filter :alive (:enemies world))))
+     :recovery (:recovery world)
+     :fps         fps
      :frame-ms    frame-ms
      :kills       (:kills world)
      :lives       (:lives world)
@@ -862,6 +865,7 @@
   [flag ^map world ^float t-start ^float now]
   (merge
    {flag        true
+    :completed-waves (:completed-waves world)
     :kills      (:kills world)
     :difficulty (:difficulty world)
     :level      (:level world)
@@ -1007,6 +1011,7 @@
    cue. File IO lives here in the loop, never in the pure tick."
   [^map world ^map edges]
   (cond
+    (:endless world) world
     (:save edges)
     (let [ok (save-game! (dissoc world :quick-loaded?) quick-save-slot)]
       (assoc world :save-flash-secs save-flash-seconds
@@ -1015,7 +1020,7 @@
     (let [loaded (load-game quick-save-slot)]
       (assoc (adopt-loaded-world world loaded)
              :save-flash-secs save-flash-seconds :save-flash-msg (if loaded "LOADED" "NO SAVE")))
-    :else         world))
+    :else            world))
 
 (defn- next-cal
   "Advance the auto pixel-scale calibration. `cal` is
@@ -1267,7 +1272,7 @@
         useful when the player wants a replay attempt at a tough
         spawn or wall layout.
    `render-fn` takes (cols rows) and draws the variant."
-  [render-fn]
+  [render-fn & [title?]]
   (loop [dims       [0 0]
          frame      0
          tdims-last [0 0]]
@@ -1276,13 +1281,12 @@
       (when (menu-redraw? frame dims [rows cols] nil nil)
         (render-fn cols rows))
       (php/usleep menu-frame-us)
-      (let [choice  (demo/resolve-frame! (drain-keys) 0)
-            pressed (or (:keys choice) "q")]
+      (let [choice (demo/resolve-frame! (drain-keys) 0)
+            action (end-action (or (:keys choice) "q") title?)]
         (cond
-          (or (str/contains? pressed "q") (interrupted?)) :quit
-          (str/contains? pressed "R")                     :restart-same
-          (str/contains? pressed "r")                     :restart
-          :else                                           (recur [rows cols] (php/+ frame 1) [rows cols]))))))
+          (interrupted?) :quit
+          action         action
+          :else          (recur [rows cols] (php/+ frame 1) [rows cols]))))))
 
 (defn- intermission-loop
   "Show the between-level card until the player presses something (#470).
@@ -1717,10 +1721,10 @@
    space) starts; `s` opens settings (returning here after); `q` quits.
    Other keys are ignored so a stray arrow can't launch the run by
    accident. C rechecks a displayed save and D starts the advertised daily."
-  [settings0 allow-continue? offer]
+  [settings0 allow-continue? offer recording?]
   (loop [daily      (when offer (title-daily! offer (utc-date)))
          settings   settings0
-         summary    (when allow-continue? (slot-summary quick-save-slot))
+         summary    (if recording? :recording (when allow-continue? (slot-summary quick-save-slot)))
          dims       [0 0]
          frame      0
          tdims-last [0 0]]
@@ -1740,23 +1744,24 @@
           ;; the default terminate disposition process-wide, so a menu
           ;; that never dispatches would swallow the signal entirely and
           ;; then fire it at the first frame of the run the player starts.
-          (or (str/contains? pressed "q") (interrupted?))  :quit
+          (or (str/contains? pressed "q") (interrupted?))                            :quit
           (and date (not= date (:date daily)))
           (recur (title-daily! daily date) settings summary [rows cols] 0 [rows cols])
           (milestones-pressed? pressed)
           (if (= :quit (milestones-screen!))
             :quit
             (recur daily settings summary [rows cols] 0 [rows cols]))
-          (and daily (daily-pressed? pressed))             {:settings settings :daily daily}
+          (and (not recording?) (not (:selected? daily)) (endless-pressed? pressed)) {:settings settings :endless true}
+          (and daily (daily-pressed? pressed))                                       {:settings settings :daily daily}
           (and (map? summary) (continue-pressed? pressed))
           (if-let [saved (load-game quick-save-slot)]
             {:settings settings :saved saved}
             (recur daily settings :unavailable [0 0] 0 [rows cols]))
           ;; Returning from the settings sub-loop is a fresh entry; reset
           ;; the poll counter so the menu re-samples size eagerly.
-          (str/contains? pressed "s")                      (recur daily (settings-screen! settings) summary [rows cols] 0 [rows cols])
-          (start-pressed? pressed)                         {:settings settings :daily (when (:selected? daily) daily)}
-          :else                                            (recur daily settings summary [rows cols] (php/+ frame 1) [rows cols]))))))
+          (str/contains? pressed "s")                                                (recur daily (settings-screen! settings) summary [rows cols] 0 [rows cols])
+          (start-pressed? pressed)                                                   {:settings settings :daily (when (:selected? daily) daily)}
+          :else                                                                      (recur daily settings summary [rows cols] (php/+ frame 1) [rows cols]))))))
 
 (defn- resolve-difficulty
   "Pick the run difficulty: an explicit, valid --difficulty CLI value
@@ -1802,6 +1807,31 @@
             (when (and value (not= "" value)) (str "--" (name key)))))
         [:seed :level :difficulty :god :armory :full-map :record :demo]))
 
+(defn- run-endless [initial-settings difficulty seed god? armory? full-map? max-rows max-cols]
+  (demo/reset-off!)
+  (music/start-music!)
+  (loop [attempt seed settings initial-settings]
+    (rng/seed! attempt)
+    (clear-screen)
+    (music/resume-music!)
+    (let [base   (build-endless difficulty)
+          world  (assoc base :settings settings :settings-cursor 0 :sound-on true
+                        :show-map (restart-show-map? settings)
+                        :god? god? :armory? armory? :full-map? full-map?
+                        :owned-weapons (if armory? (set weapon-order) (:owned-weapons base)))
+          result (game-loop world max-rows max-cols)
+          action (cond
+                   (:restart result) :restart
+                   (:quit result)    :title
+                   :else
+                   (let [completed (:completed-waves result)
+                         best      (record-endless! difficulty completed (or god? armory? full-map?))]
+                     (clear-screen)
+                     (end-loop (fn [cols rows] (render-endless-screen cols rows completed (or best 0) difficulty)) true)))]
+      (if (= action :restart)
+        (recur (rng/fresh-seed) (load-settings))
+        (do (music/stop-music!) (clear-screen) action)))))
+
 (defn- run-play [ctx]
   (let [diff-raw    (cli/opt ctx "difficulty")
         seed-raw    (cli/opt ctx "seed")
@@ -1827,6 +1857,7 @@
         record?     (and record-path (not (= record-path "")))
         replay?     (and demo-path (not (= demo-path "")))
         daily?      (cli/opt ctx "daily")
+        endless?    (cli/opt ctx "endless")
         conflict    (daily-conflict {:seed seed-raw :level lv-raw :difficulty diff-raw
                                      :god (cli/opt ctx "god") :armory (cli/opt ctx "armory")
                                      :full-map (cli/opt ctx "full-map") :record record-path :demo demo-path})
@@ -1841,6 +1872,9 @@
         ;; honour them before the first frame.
         settings0   (load-settings)]
     (cond
+      (and endless? (or daily? replay? record? start-level))
+      (do (cli/error ctx "--endless cannot be combined with --daily, --demo, --record or --level.") 1)
+
       (and daily? conflict)
       (do (cli/error ctx (str "--daily cannot be combined with " conflict ". Daily starts at level 1 on Normal.")) 1)
 
@@ -1878,10 +1912,18 @@
               (try
                 ;; Replay skips the menu (and its settings edits); a normal run
                 ;; goes through the start menu, which may edit + persist them.
-                (let [menu (if replay
-                             {:settings settings0}
-                             (show-start-menu! settings0 (not (or daily? start-level seed record?))
-                                               (when-not conflict {:selected? daily?})))]
+                (let [menu (loop [direct? endless? initial settings0]
+                             (let [selection (cond
+                                               replay  {:settings initial}
+                                               direct? {:settings initial :endless true}
+                                               :else   (show-start-menu! initial (not (or daily? start-level seed record?))
+                                                                         (when-not conflict {:selected? daily?}) record?))]
+                               (if (:endless selection)
+                                 (let [settings (:settings selection)
+                                       action   (run-endless settings (resolve-difficulty diff-raw settings) init-seed
+                                                             god? armory? full-map? max-rows max-cols)]
+                                   (if (or (= action :quit) (interrupted?)) :quit (recur false (load-settings))))
+                                 selection)))]
                   (if (= menu :quit)
                     {:played? false :recorded? true}
                     (let [daily    (:daily menu)
@@ -1971,7 +2013,10 @@
    :doc  "Start the DOOM showcase. WASD / arrow keys move + turn,
           space fires, M toggles the minimap, N toggles sound,
           P pauses, Q quits. Walk into a door to advance levels."
-   :opts [{:name "daily"
+   :opts [{:name "endless"
+           :mode :none
+           :doc "Survive increasingly large waves in a closed arena."}
+          {:name "daily"
            :mode :none
            :doc "Play today's offline UTC challenge from level 1 on Normal."}
           {:name    "difficulty"

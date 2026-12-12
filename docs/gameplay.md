@@ -6,6 +6,14 @@ Controls, pickups, weapons and CLI flags. The README has a short overview; imple
 
 Walk forward with `W`. At the end of the lane, turn left and walk through the arch into the yard. The exit is on the far wall. You can finish without stopping at the marked recess. Press `F` while facing it at close range to open the stash, even after the prompt disappears.
 
+## Endless survival
+
+Press `E` on the title screen or run `composer play -- --endless`. Start in the courtyard with a pistol and a chainsaw. The top line shows the wave and how many opponents remain. There is no exit. Each opponent stays down until the next wave.
+
+After a clear you have three seconds to collect drops. Pause freezes this clock. When the next wave starts, uncollected drops disappear and the active weapon gets a full reserve. Health and inventory carry over. Waves grow to at most 20 opponents.
+
+On death, compare completed waves with your best on this difficulty. Press `R` to retry from wave 1, Enter to return to the title, or `Q` to quit. Leaving from the pause menu returns to the title. Campaign saves and records stay separate. Quick save and load are disabled. God mode, the full armory and the revealed map disable new records.
+
 ## Controls
 
 | Key | Action |

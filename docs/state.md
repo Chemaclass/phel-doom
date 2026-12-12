@@ -202,3 +202,7 @@ Level 9 stores the stage and remaining warning time in `:escape`. Stage 0 waits 
 ## Final arena phase
 
 Older saves without a phase keep their original arena and exit. After combat, `advance-boss-phase` checks the living cyberdemon against half of its own `:max-lives`. The first crossing opens the marked wall cells, rebuilds `:pgrid` and sets `:boss-phase` to 2. A completed encounter takes precedence. The phase flag and changed grid survive a save, while the render-facing message stays visible until the boss is defeated.
+
+## Endless survival
+
+An `:endless` world begins with `:wave` 1, `:completed-waves` 0 and `:recovery` 0.0. Only a surviving player earns a clear. The last opponent starts three seconds of recovery, which pause and help freeze. The next wave replaces the roster and removes uncollected drops. A retry builds a fresh world. The campaign save slot is unavailable throughout the run.

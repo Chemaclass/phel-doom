@@ -1,12 +1,13 @@
 (ns phel-doom.core.level
   (:require phel-doom.core.rng :as rng)
-  (:require phel-doom.core.state      :refer [boss-phase-openings max-backpacks max-lives new-player new-world onboarding-hint-secs with-enemies])
+  (:require phel-doom.core.state      :refer [boss-phase-openings max-backpacks max-lives new-player new-world onboarding-hint-secs rebuild-pgrid with-enemies])
   (:require phel-doom.core.map        :refer [cell-door cell-secret cell-wall escape-grid escape-gates lock-cells count-secrets parse-layout place-exit random-grid random-spawn scatter-walls seed-secrets])
   (:require phel-doom.core.engine     :refer [cast-frame cast-ray])
-  (:require phel-doom.core.enemy      :refer [default-wander-fraction promote-wanderers spawn-enemies-mixed])
+  (:require phel-doom.core.enemy      :refer [default-wander-fraction endless-enemies promote-wanderers spawn-enemies-mixed])
   (:require phel-doom.core.enemy-ai   :refer [aggression-for])
   (:require phel-doom.core.enemies    :refer [default-lives-for])
-  (:require phel-doom.core.difficulty :refer [normalise scale-cfg]))
+  (:require phel-doom.core.difficulty :refer [normalise scale-cfg])
+  (:require phel-doom.core.weapons :refer [effective-reserve-cap]))
 
 ;; ---------------------------------------------------------------------
 ;; Level catalog + fresh-world factory.
@@ -900,3 +901,31 @@
   [seed lv life pack diff owned]
   (rng/seed! (rng/level-seed seed lv))
   (assoc (build-world lv life pack diff owned) :campaign-seed seed))
+
+(def endless-recovery-seconds 3.0)
+
+(defn build-endless [difficulty]
+  (let [base  (build-world 3 max-lives 0 difficulty #{:pistol :chainsaw})
+        grid  (mapv (fn [row]
+                      (mapv (fn [c] (if (or (= c cell-secret) (= c cell-door)) cell-wall c)) row))
+                    (:grid base))
+        world (rebuild-pgrid (assoc base :grid grid))]
+    (assoc world :level 1 :level-name "SURVIVAL" :endless true :wave 1 :completed-waves 0
+           :recovery 0.0 :door-lock nil :held-keys #{} :secrets-total 0 :secrets-found 0
+           :keycards [] :hearts [] :armors [] :ammo-boxes [] :armor-shards [] :backpacks []
+           :berserks [] :invulns [] :soulspheres [] :weapon-pickups []
+           :enemies (endless-enemies grid (:player world) 1 (:difficulty world)))))
+
+(defn advance-wave [world dt]
+  (cond
+    (or (not (:endless world)) (:paused world) (:help? world) (<= (:lives world) 0)) world
+    (some :alive (:enemies world))                                                   world
+    (< (:completed-waves world) (:wave world))
+    (assoc world :completed-waves (:wave world) :recovery endless-recovery-seconds :projectiles [])
+    (> (:recovery world) dt)                                                         (update world :recovery - dt)
+    :else
+    (let [wave (+ 1 (:wave world))
+          ammo (effective-reserve-cap world)]
+      (assoc world :wave wave :recovery 0.0 :ammo-reserve ammo
+             :ammo-boxes [] :hearts [] :armors []
+             :enemies (endless-enemies (:grid world) (:player world) wave (:difficulty world))))))

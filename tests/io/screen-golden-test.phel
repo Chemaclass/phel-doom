@@ -5,7 +5,7 @@
   (:require phel-doom.core.version :refer [version])
   (:require phel-doom.io.render.hud :refer [help-menu-rows help-menu-string pause-menu-string settings-menu-string])
   (:require phel-doom.io.render.screens :refer [render-start-menu render-settings!
-                                                render-death-screen render-victory-screen
+                                                render-death-screen render-victory-screen render-endless-screen
                                                 render-intermission-screen render-milestones!]))
 
 ;; ---------------------------------------------------------------------
@@ -53,10 +53,10 @@
                :grade "B"})
 
 (deftest test-start-menu-pinned
-  (is (= "92980f7667b60940f9bb23aa6121690e"
+  (is (= "c6cf9b42363691051f42be89c3df20cf"
          (php/md5 (captured (fn [] (render-start-menu 120 30 nil))))))
   ;; The terminal caveat line is optional, and has to actually land.
-  (is (= "41a6866b8fa3e623927a53d75fbdf0e4"
+  (is (= "373641ff7475a367054d5a7e5cb5f6df"
          (php/md5 (captured (fn [] (render-start-menu 120 30 "iTerm2")))))))
 
 (deftest test-settings-screen-pinned
@@ -250,6 +250,40 @@
     (is (not (str/contains? out "wheel")))))
 
 (def daily {:date "2026-12-12" :version version :seed 12345})
+
+(deftest test-endless-title-fits-beside-a-full-save-and-daily-best
+  (foreach [height [8 24 30]]
+    (let [save  {:level 10 :difficulty :nightmare :date "2026-12-12"}
+          offer (assoc daily :best {:level 10 :victory-ms 1277})
+          out   (captured (fn [] (render-start-menu 80 height nil true save offer)))
+          plain (php/preg_replace "/\\x1b\\[[0-9;]*m/" "" out)]
+      (foreach [label ["E Endless" "C Continue L10 nightmare 2026-12-12" "Daily best L10" "Milestones" "ENTER"]]
+        (is (str/contains? plain label) label))
+      (is (= 0 (php/preg_match "/│[^│\\x1b]{49,}│/u" plain))))))
+
+(deftest test-endless-death-shows-wave-record-and-actions
+  (foreach [[cols rows] [[80 24] [26 8]]]
+    (let [out (captured (fn [] (render-endless-screen cols rows 12 25 :nightmare)))]
+      (foreach [label ["ENDLESS" "NIGHTMARE" "Waves completed: 12" "Best: 25" "R retry" "ENTER title" "Q quit"]]
+        (is (str/contains? out label) label))
+      (is (not (str/contains? out "CAMPAIGN"))))))
+
+(deftest test-endless-is-hidden-for-recordings-and-selected-dailies
+  (foreach [[save offer] [[:recording nil] [nil (assoc daily :selected? true)]]]
+    (let [out (captured (fn [] (render-start-menu 80 24 nil true save offer)))]
+      (is (not (str/contains? out "Endless")))
+      (is (not (str/contains? out "Continue")))
+      (is (str/contains? out "ENTER")))))
+
+(deftest test-endless-help-explains-waves-without-campaign-actions
+  (let [stats    {:wave 11 :opponents 3}
+        info     (help-menu-string 80 23 stats)
+        controls (help-menu-string 80 23 (assoc stats :help-page :controls))]
+    (is (str/contains? info "ENDLESS"))
+    (is (str/contains? info "wave:   11"))
+    (is (str/contains? controls "Survive each wave"))
+    (foreach [label ["F5" "EXIT" "door to advance"]]
+      (is (not (str/contains? controls label))))))
 
 (deftest test-title-offers-daily-with-save-and-controls-at-80x24
   (let [out (captured (fn [] (render-start-menu 80 24 nil true

@@ -16,6 +16,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 - Circle the shelves in the level 2 storage depot or cross between aisles to reach the loading bay.
 - Learn movement and turning at the level 1 checkpoint and find an optional stash.
 - Continue a quick-save from the title with `C` and see its level, difficulty and date.
+- Earn three campaign milestones and check progress with `M` on the title screen.
 - Compare each level time with your previous best on the same difficulty.
 - Share a campaign layout with `--seed` and copy its code from the info screen.
 - Start level 1 facing open space when a nearby wall fills the view.

@@ -2,7 +2,7 @@
   (:require phel-doom.core.rng :as rng)
   (:require phel.test :refer [deftest is])
   (:require phel-doom.io.scores :refer [merge-run empty-scores load-scores
-                                        update-scores! update-level-time! scores-write-failed? utc-date daily-best update-daily!]))
+                                        update-scores! update-level-time! scores-write-failed? utc-date daily-best update-daily! award-milestones!]))
 
 ;; The merge tests are pure. The persistence tests run against an
 ;; isolated temp $HOME so they never touch the user's real
@@ -320,3 +320,66 @@
        (update-daily! started 10 4532)
        (is (= 4532 (:victory-ms (daily-best started))))
        (is (nil? (daily-best next-day)))))))
+
+(deftest test-first-milestone-persists-only-once
+  (with-temp-home
+   (fn []
+     (is (= [:first-secret] (award-milestones! [:first-secret])))
+     (is (= [:first-secret] (:milestones (load-scores))))
+     (is (= [] (award-milestones! [:first-secret]))))))
+
+(deftest test-several-milestones-preserve-order-and-ignore-duplicates
+  (with-temp-home
+   (fn []
+     (award-milestones! [:untouched])
+     (is (= [:victory :first-secret]
+            (award-milestones! [:victory :untouched :first-secret :victory])))
+     (is (= [:untouched :victory :first-secret] (:milestones (load-scores)))))))
+
+(deftest test-invalid-milestone-data-is-ignored
+  (with-temp-home
+   (fn []
+     (php/file_put_contents (scores-file)
+                            "{\"campaigns\":{},\"milestones\":[\"first-secret\",\"unknown\",3,null,\"first-secret\",\"victory\"]}")
+     (is (= [:first-secret :victory] (:milestones (load-scores))))
+     (is (= [:untouched] (award-milestones! [:unknown :untouched :untouched])))
+     (is (= [:first-secret :victory :untouched] (:milestones (load-scores)))))))
+
+(deftest test-malformed-milestone-field-does-not-crash
+  (with-temp-home
+   (fn []
+     (php/file_put_contents (scores-file) "{\"campaigns\":{},\"milestones\":{\"x\":\"victory\"}}")
+     (is (nil? (:milestones (load-scores))))
+     (is (= [:victory] (award-milestones! [:victory]))))))
+
+(deftest test-milestones-and-other-records-survive-updates
+  (with-temp-home
+   (fn []
+     (let [daily {:date "2026-12-12" :version "0.21.0" :seed 55}]
+       (php/file_put_contents (scores-file) "{\"best-kills\":42,\"best-level\":10,\"fastest-victory-s\":180}")
+       (update-scores! :hard 30 10 300 true)
+       (update-level-time! :hard 3 400)
+       (update-daily! daily 8 nil)
+       (award-milestones! [:first-secret])
+       (update-scores! :hard 20 9 400 false)
+       (update-daily! daily 9 nil)
+       (is (= [:first-secret] (:milestones (load-scores))))
+       (is (= 180 (get-in (load-scores) [:legacy :fastest-victory-s])))
+       (is (= 300 (get-in (load-scores) [:campaigns :hard :fastest-victory-s])))
+       (is (= 400 (get-in (load-scores) [:level-times :hard 3])))
+       (is (= {:level 9 :victory-ms nil} (daily-best daily)))))))
+
+(deftest test-milestone-write-failure-does-not-announce-award
+  (with-temp-home
+   (fn []
+     (update-scores! :normal 1 1 1 false)
+     (let [contents (php/file_get_contents (scores-file))
+           dir      (php/getenv "HOME")]
+       (php/chmod dir 0500)
+       (let [prev (php/error_reporting 0)]
+         (is (= [] (award-milestones! [:first-secret])))
+         (php/error_reporting prev))
+       (php/chmod dir 0700)
+       (is (= contents (php/file_get_contents (scores-file))))
+       (is (nil? (:milestones (load-scores))))
+       (is (scores-write-failed?))))))

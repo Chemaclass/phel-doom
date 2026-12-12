@@ -28,6 +28,7 @@ Walk forward with `W`. At the end of the lane, turn left and walk through the ar
 | `h` / `ESC` | Open or close help. The game pauses while you read. |
 | `→` / `←` in help | Show controls and the compass guide / return to run and player details |
 | `F3` | Debug overlay |
+| `M` on the title | See earned and remaining campaign milestones. Press M or Enter to return. |
 | `D` on the title | Start the displayed Daily challenge on Normal. |
 | `C` on the title | Continue slot 1 as practice. Enter starts fresh. |
 | `F5` / `F9` | Quick-save / quick-load (slot 1) |
@@ -77,6 +78,8 @@ Pistol, chaingun, chainsaw and incinerator auto-fire while held; the rest fire o
 ## End screen (rank + summary)
 
 The regular result shows **Campaign** or **Practice** and the difficulty. Start at level 1 without assists to set [campaign records](scores.md). Loading a save or retrying a later level makes the run practice. Old scores appear under **Legacy bests**.
+
+At level and run boundaries, new [milestones](scores.md#campaign-milestones) appear once. They give no gameplay advantage.
 
 Each campaign clear shows the level time and either `First clear` or the previous best and the difference. A negative difference means you were faster. The timer stops during pause, help and intermission. Level 10 appears on the victory screen.
 

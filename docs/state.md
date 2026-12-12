@@ -12,6 +12,7 @@ The world is one immutable Phel map, threaded through the loop and replaced ever
 {;; Grid (see ":grid vs :pgrid")
  :grid        <vector of vectors of cell ints>
  :pgrid       <PHP nested array, fast-path twin of :grid>
+ :lamps       <optional vector of fixed [x y] light sources>
  :light-grid  <PHP array (y*width+x) of per-cell shade bias (#418)>
  :width :height <int>
  :visited     <PHP array keyed (y*width+x)>  ; minimap fog: 1 = seen, missing = unseen
@@ -130,7 +131,7 @@ On level 5, `start-shutters` queues three openings followed by three closures. E
 
 Both grids must change together. After any grid edit (secret reveal, switch toggle, a demo phase, a savegame load) call `rebuild-pgrid`. It re-derives `:pgrid` and `:light-grid` and clears `:visited-at`. Without it the 3D view paints the old cell, and the player walks through a wall that still looks solid.
 
-`:light-grid` (#418) is the third derived array: per-cell shade biases from `core/light/build-light-grid`, read once per column when the Room light setting is on. None of the three is saved ([savegame.md](savegame.md#dropped-fields)).
+`:light-grid` (#418) is the third derived array: per-cell shade biases from `core/light/build-light-grid`, read once per column when the Room light setting is on. The save keeps `:lamps` so loading restores the same lighting. None of the three derived arrays is saved ([savegame.md](savegame.md#dropped-fields)).
 
 ## The player
 

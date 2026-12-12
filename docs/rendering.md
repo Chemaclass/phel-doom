@@ -85,7 +85,7 @@ idx  = clamp(0, 23, idx - haze-shift)                   ; near-death haze, muzzl
 
 Walls and sky index a 24-step grayscale `shade-table`, so stone stays neutral and enemies pop. The floor carries a per-level theme tint (`palette/theme-floor-code`). `idx` doubles as the texture fog level.
 
-- **Room light (#418)** (`:light` setting): `light-bias` is the hit cell's entry in the world's `:light-grid` (`core/light`, lamp pools on a coarse lattice). One `aget` per column at `hxs`/`hys`, never per texel. Off, the grid is nil and the frame is byte-identical.
+- **Room light (#418)** (`:light` setting): `light-bias` is the hit cell's entry in the world's `:light-grid` (`core/light`, fixed lamp pools or an automatic lattice). One `aget` per column at `hxs`/`hys`, never per texel. With Room light off, the renderer skips the lookup. Switch faces use a cyan T before activation and a yellow T afterwards, independent of room lighting.
 - **Near-death haze:** `haze-shift` pulls walls toward black as lives run out. Sky and floor are untouched.
 - **Weapon-fire extralight (#413),** the stand-in for a muzzle point-light (epic #408): `frame->string` subtracts `combat/fire-extralight` from `haze-shift`. It is `muzzle-extralight-steps` (4) during the first `muzzle-flash-fraction` (0.25) of `fire-anim`, else 0. The net shift can go negative, so `idx` clamps at 23 too: without that clamp the index runs past the table and the frame breaks. The pain flash short-circuits `frame->string`, so the two never meet.
 - **Doors** skip room light and haze (see [Textured doors](#textured-doors)).

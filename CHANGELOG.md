@@ -11,6 +11,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Added
 
+- Enable Room light to highlight the west pillar and switches in the final arena.
 - Cross the open courtyard on level 3 or take cover along the outer walk.
 - Press `D` on the title or use `--daily` for a shared offline challenge with a separate local best.
 - Circle the shelves in the level 2 storage depot or cross between aisles to reach the loading bay.

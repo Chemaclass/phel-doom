@@ -26,6 +26,8 @@
 - **Fortress** (L4) has two wings, a blue gate, a secret alcove and a switch that opens a shortcut.
 - **Hand-authored arena** (L10): the layout pins walls, 2 secrets and 2 switches. No random walls: switch targets are fixed cells.
 
+Set `:lamps` to a vector of fixed `[x y]` cells to light landmarks when Room light is on. The final arena lights the west pillar and both switches. With no anchors or an empty list, the game places lamps automatically.
+
 Each level starts its own random sequence from the campaign seed and level number. The builder places the key before optional pickups so carrying more health or equipment never moves a required key.
 
 Every level gets a random exit (`map/place-exit`), followed by its lock.

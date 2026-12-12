@@ -13,7 +13,7 @@
 | 5 | cyberdemons | machine hall 30x26 | red | 2 cybers, 4 imps | 1.6 | - | clay | rocket |
 | 6 | spectres | labyrinth 42x26 | - | 6 spectres, 3 imps, 1 caco | 1.7 | - | moss | incinerator |
 | 7 | revenants | ruins 42x26 | yellow | 5 revenants, 2 demons, 1 baron | 1.8 | - | rust | BFG |
-| 8 | archvile court | layout 50x30 | - | 2 archviles, 3 cacos, 3 mancubi | 1.9 | 42 | clay | - |
+| 8 | archvile court | cathedral 50x30 | - | 2 archviles, 3 cacos, 3 mancubi | 1.9 | - | clay | - |
 | 9 | the brood | procgen 54x32 | - | 6 pinkies, 4 barons, 2 mancubi | 2.0 | 78 | rust | - |
 | 10 | the final | hand-authored arena | boss | 1 cyber (50 HP), 2 imps (max 1 alive) | 1.6 | - | hell | - |
 
@@ -25,7 +25,7 @@
   The [optional supply alcove](gameplay.md#level-5-supply-alcove) opens at `[14 10]` when both relay cells are on. The grid stores progress, so a save needs no separate counter.
 - **Labyrinth** (L6) starts in the east. Take either bend around the first loop to the split pillar. Choose north or south again to reach the recessed arch. The exit lies on the west wall beyond the arch. Room light highlights both junctions.
 - **Ruins** (L7) have a broken wall through the hall. Both west passages lead to the yellow card. The two eastern chambers connect behind the wall, and the gate is at the north end of the hall.
-- **Fixed shell** (L8) scatters wall groups inside a bordered room.
+- **Cathedral** (L8) has a central aisle between paired columns. Both side halls rejoin it near the entrance, at the wide crossing and near the three northern recesses. One recess leads out.
 - **Fortress** (L4) has two wings, a blue gate, a secret alcove and a switch that opens a shortcut.
 - **Hand-authored arena** (L10): the layout pins walls, 2 secrets and 2 switches. No random walls: switch targets are fixed cells.
 
@@ -74,7 +74,7 @@ Required:
 | `:chase`   | Chase speed (units/sec) |
 | `:name`    | HUD and intro-splash label |
 | `:size`    | `[width height]` in cells. Procgen levels only |
-| `:walls`   | Random wall-blob count. Used by procgen and fixed-shell levels; ignored when `:switches` is set |
+| `:walls`   | Random wall-blob count. Used by the checkpoint and procedural levels; ignored when `:switches` is set |
 
 Optional:
 

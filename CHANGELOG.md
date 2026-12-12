@@ -14,6 +14,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 - Enable Room light to highlight the west pillar and switches in the final arena.
 - Explore three ruined chambers on level 7 and bring the yellow key back through either west passage.
 - Navigate level 6 by the split pillar and recessed arch. Each loop has two routes.
+- Follow the paired columns or take a side hall through the level 8 cathedral.
 - Cross the open courtyard on level 3 or take cover along the outer walk.
 - Press `D` on the title or use `--daily` for a shared offline challenge with a separate local best.
 - Circle the shelves in the level 2 storage depot or cross between aisles to reach the loading bay.

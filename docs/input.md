@@ -155,7 +155,9 @@ Both reports are scrubbed before the byte walk. They embed an ESC byte, and a ba
 
 FPS mouselook: the `+` crosshair stays at screen centre, the gun fires dead ahead, and mouse motion turns the camera and looks up/down. The mouse is an extra path, on by default. With the Mouse setting off, no mouse escape is sent and play is keyboard-only.
 
-The Linux console cannot do mouselook (#545). gpm drives the console's own copy/paste selection; the kernel sends no xterm motion reports. `mouse-usable?` is false there whatever the setting, so the play loop sends no mouse escapes, skips the rearm and the per-frame `\e[>3p`, and ignores pointer input. The start menu says to use the keyboard. The saved Mouse choice is left unchanged for graphical terminals.
+On a numbered Linux console such as `/dev/tty1`, turn Mouse on to use a running gpm daemon (#545). PHP needs `posix_ttyname` and access to `/dev/gpmctl`. The game subscribes only to its own console. It reads 28-byte gpm events without blocking, keeps partial events for the next frame and converts motion and left clicks to the same input bytes used by gameplay and recordings. It never sends xterm mouse escapes to the Linux console.
+
+Without gpm the keyboard still works. If gpm stops, toggle Mouse off and on after restarting the daemon. Switching Mouse off or leaving the game closes the connection.
 
 ### SGR report format
 

@@ -30,7 +30,7 @@
                                           render-start-menu render-settings!
                                           render-death-screen render-victory-screen
                                           render-intermission-screen])
-  (:require phel-doom.io.input    :refer [init-input! restore! drain-keys rearm-mouse! terminal-program terminal-type linux-console? start-menu-notice mouse-usable? install-signal-handlers! install-resize-handler! resized? resize-armed? interrupted?]))
+  (:require phel-doom.io.input    :refer [init-input! restore! sync-gpm! drain-keys rearm-mouse! terminal-program terminal-type linux-console? start-menu-notice mouse-usable? install-signal-handlers! install-resize-handler! resized? resize-armed? interrupted?]))
 
 ;; ---------------------------------------------------------------------
 ;; The play subcommand wires together:
@@ -1068,9 +1068,10 @@
         ;; cadence so pointer reports recover after a focus loss / regain.
         ;; Gated on the Mouse setting so an opted-out player is untouched,
         ;; and never on the Linux console (#545).
-        (when (and (mouse-usable? (:mouse (:settings world)) (terminal-type))
-                   (rearm-mouse? poll-frame (not= [rows cols] dims)))
-          (rearm-mouse!))
+        (if (linux-console? (terminal-type))
+          (sync-gpm! (and (not (demo/replaying?)) (:mouse (:settings world))))
+          (when (and (:mouse (:settings world)) (rearm-mouse? poll-frame (not= [rows cols] dims)))
+            (rearm-mouse!)))
         (let [draw?        (game-frame-redraw? world rows cols px2? drawn)
               render-start (php/microtime true)
               _draw        (when draw? (draw-frame world fps frame-ms rows cols px2?))
@@ -1078,7 +1079,7 @@
               _sleep       (adaptive-sleep! render-start cols rows)
               cal'         (if draw? (next-cal cal auto? trows tcols render-ms) cal)
               drawn'       (if (:paused world) [world rows cols px2?] nil)]
-          (let [live-keys (drain-keys)
+          (let [live-keys (drain-keys (not (:paused world)))
                 now       (php/microtime true)
                 ;; Clamp the raw per-frame dt (#278) so one stalled frame
                 ;; can't translate the player a full move-speed*dt step in
@@ -1634,6 +1635,7 @@
     (let [[rows cols] (if (poll-size? frame) (term-size) tdims-last)]
       (redraw-if-resized dims rows cols)
       (when (menu-redraw? frame dims [rows cols] nil nil)
+        (when (linux-console? (terminal-type)) (sync-gpm! (:mouse settings)))
         (let [term   (terminal-type)
               mouse? (mouse-usable? (:mouse settings) term)
               notice (start-menu-notice (if mouse? (terminal-program) "") term)]

@@ -7,7 +7,8 @@
                                        install-resize-handler! resized? resize-armed?
                                        pointer-limit-notice halfblock-seams?
                                        linux-console? mouse-usable? start-menu-notice
-                                       linux-console-notice restore-prelude-for]))
+                                       linux-console-notice restore-prelude-for
+                                       gpm-console-number gpm-reports]))
 
 ;; ---------------------------------------------------------------------
 ;; Mouse reporting escape contract (issue #246). The side-effecting
@@ -156,3 +157,38 @@
     (php/pcntl_signal_dispatch)
     (is (= true  (resized?)) "the signal raised the flag")
     (is (= false (resized?)) "and reading it cleared it")))
+
+(defn- gpm-event [buttons vc x y type]
+  (php/pack "C2Ss4i3s2" buttons 0 vc 2 -1 x y type 0 0 0 0))
+
+(deftest test-gpm-console-number-accepts-a-numbered-virtual-console
+  (is (= 1 (gpm-console-number "/dev/tty1")))
+  (is (= 12 (gpm-console-number "/dev/tty12"))))
+
+(deftest test-gpm-console-number-rejects-other-input-devices
+  (is (nil? (gpm-console-number "/dev/tty0")))
+  (is (nil? (gpm-console-number "/dev/pts/1")))
+  (is (nil? (gpm-console-number false))))
+
+(deftest test-gpm-motion-becomes-a-mouse-report
+  (is (= ["\e[<35;40;12M" ""] (gpm-reports (gpm-event 0 1 40 12 1) 1))))
+
+(deftest test-gpm-left-button-reports-down-drag-and-release
+  (let [events (str (gpm-event 4 1 40 12 4)
+                    (gpm-event 4 1 41 13 2)
+                    (gpm-event 4 1 41 13 8))]
+    (is (= ["\e[<0;40;12M\e[<32;41;13M\e[<0;41;13m" ""]
+           (gpm-reports events 1)))))
+
+(deftest test-gpm-retains-an-incomplete-event
+  (let [event   (gpm-event 0 1 40 12 1)
+        partial (php/substr event 0 11)]
+    (is (= ["" partial] (gpm-reports partial 1)))
+    (is (= ["\e[<35;40;12M" ""]
+           (gpm-reports (str partial (php/substr event 11)) 1)))))
+
+(deftest test-gpm-ignores-events-from-another-console
+  (is (= ["" ""] (gpm-reports (gpm-event 4 2 40 12 4) 1))))
+
+(deftest test-gpm-non-left-motion-does-not-fire
+  (is (= ["\e[<35;40;12M" ""] (gpm-reports (gpm-event 2 1 40 12 2) 1))))

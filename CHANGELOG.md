@@ -23,7 +23,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Fixed
 
-- Keep walls, floors and exits distinct on the Linux console.
+- Keep walls, floors and exits distinct on the Linux console and support mouse look with gpm.
 - Show which way to turn for the key, boss or exit, even without colour.
 - Show keyboard controls when the mouse is off or unavailable.
 - Keep campaign records by difficulty and exclude practice runs, loads and late retries.

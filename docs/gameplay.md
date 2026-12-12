@@ -83,5 +83,6 @@ Death and victory show kills, time, accuracy (connecting pulls / pulls), secrets
 - `--god` (`-g`): dev mode, no damage, GOD badge.
 - `--armory` (`-a`): dev mode, every weapon with infinite ammo.
 - `--full-map` (`-f`): reveal the whole minimap.
+- `--seed=4242` repeats a campaign layout. Press `H` to see the seed, difficulty and game version, even on a random run. Use the same version and difficulty. Seeds range from 1 to 2147483646. Add `--level=7` to start on that map with a fresh inventory.
 - `--record=FILE` / `--demo=FILE`: record a run, or replay one deterministically. See [demo.md](demo.md).
 - `--max-cols=N` / `--max-rows=N`: cap the render size; the surplus becomes a blank border. Unset fills the terminal with auto pixel detail (doubling only beyond 200x45 cells); `0` forces full detail.

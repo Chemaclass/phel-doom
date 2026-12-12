@@ -1,5 +1,7 @@
 (ns phel-doom-tests.io.demo-test
   (:require phel.test :refer [deftest is])
+  (:require phel-doom.core.level :as level)
+  (:require phel-doom.core.rng :as rng)
   (:require phel-doom.io.demo :as demo))
 
 (deftest test-frames-json-round-trip
@@ -20,9 +22,7 @@
 (deftest test-json-demo-rejects-malformed-frames
   ;; Valid version but a non-array :frames must be rejected (nil),
   ;; matching the docstring - not throw or yield {:frames []}.
-  (let [o (php/array)]
-    (php/aset o "version" demo/demo-version)
-    (php/aset o "seed" 1)
+  (let [o (php/json_decode (demo/frames->json 1 []) true)]
     (php/aset o "frames" "not-an-array")
     (is (= nil (demo/json->demo (php/json_encode o))))))
 
@@ -31,9 +31,7 @@
   ;; elements used to decode to [nil nil] pairs, and the nil ms fed the
   ;; loop's dt arithmetic.
   (let [with-frames (fn [frames]
-                      (let [o (php/array)]
-                        (php/aset o "version" demo/demo-version)
-                        (php/aset o "seed" 1)
+                      (let [o (php/json_decode (demo/frames->json 1 []) true)]
                         (php/aset o "frames" frames)
                         (php/json_encode o)))]
     (is (= nil (demo/json->demo (with-frames (php/array 1 2 3)))) "scalar frames")
@@ -47,9 +45,7 @@
   ;; non-string. Such a demo used to parse fine and then explode on the
   ;; first replayed frame, after the terminal was already in raw mode.
   (let [with-frames (fn [frames]
-                      (let [o (php/array)]
-                        (php/aset o "version" demo/demo-version)
-                        (php/aset o "seed" 1)
+                      (let [o (php/json_decode (demo/frames->json 1 []) true)]
                         (php/aset o "frames" frames)
                         (php/json_encode o)))]
     (is (= nil (demo/json->demo (with-frames (php/array (php/array 123 16))))) "int keys")
@@ -139,3 +135,58 @@
      (let [path (str dir "/idle.json")]
        (is (= false (demo/save-recording! path)) "not recording -> false")
        (is (not (php/file_exists path)) "and no file is written")))))
+
+(deftest test-demo-round-trip-retains-level-and-difficulty
+  (let [frames [["w" 16] [" " 17]]
+        back   (demo/json->demo (demo/frames->json 4242 frames {:level 7 :difficulty :hard}))]
+    (is (= 4242 (:seed back)))
+    (is (= 7 (:level back)))
+    (is (= :hard (:difficulty back)))
+    (is (= frames (:frames back)))))
+
+(deftest test-demo-defaults-to-level-one-and-normal
+  (let [back (demo/json->demo (demo/frames->json 9 [["w" 16]]))]
+    (is (= 1 (:level back)))
+    (is (= :normal (:difficulty back)))))
+
+(deftest test-demo-rejects-the-old-recording-version
+  (is (= nil (demo/json->demo "{\"version\":1,\"seed\":42,\"frames\":[]} "))))
+
+(deftest test-replay-input-crosses-level-boundary-with-the-same-run-seed
+  (let [frames [["w" 16] ["d" 17]]
+        back   (demo/json->demo (demo/frames->json 4242 frames {:level 1 :difficulty :normal}))]
+    (demo/start-replay! (:seed back) (:frames back))
+    (is (= "w" (:keys (demo/resolve-frame! "" 0))))
+    (level/build-campaign-world (:seed back) 1 10 0 :normal #{:pistol})
+    (dotimes [_ 11] (rng/next-raw!))
+    (let [next   (level/build-campaign-world (:seed back) 2 10 0 :normal #{:pistol})
+          repeat (level/build-campaign-world 4242 2 10 0 :normal #{:pistol})]
+      (is (= (:grid repeat) (:grid next)))
+      (is (= (:player repeat) (:player next))))
+    (is (= "d" (:keys (demo/resolve-frame! "" 0))))
+    (is (= 4242 (demo/run-seed)))
+    (is (:end? (demo/resolve-frame! "" 0)))
+    (demo/reset-off!)))
+
+(deftest test-demo-rejects-a-different-game-version
+  (let [o (php/json_decode (demo/frames->json 4242 []) true)]
+    (php/aset o "game-version" "different-version")
+    (is (= nil (demo/json->demo (php/json_encode o))))))
+
+(deftest test-recording-keeps-mouse-preferences-and-restart-seeds
+  (let [opts {:mouse false :sensitivity 11 :restarts [201 302]}
+        back (demo/json->demo (demo/frames->json 4242 [] opts))]
+    (is (= false (:mouse back)))
+    (is (= 11 (:sensitivity back)))
+    (is (= [201 302] (:restarts back)))))
+
+(deftest test-record-and-replay-fresh-restarts
+  (in-temp-dir
+   (fn [dir]
+     (demo/start-record! 42)
+     (let [path  (str dir "/restart.json")
+           seeds [(demo/restart-seed!) (demo/restart-seed!)]]
+       (demo/save-recording! path)
+       (let [back (demo/read-demo path)]
+         (demo/start-replay! (:seed back) (:frames back) (:restarts back))
+         (is (= seeds [(demo/restart-seed!) (demo/restart-seed!)])))))))

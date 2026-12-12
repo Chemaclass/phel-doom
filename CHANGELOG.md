@@ -11,6 +11,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Added
 
+- Share a campaign layout with `--seed` and copy its code from the info screen.
 - Start level 1 facing open space when a nearby wall fills the view.
 - Give level 4 two routes to the blue key, a hidden reward and a shortcut back to the gate.
 

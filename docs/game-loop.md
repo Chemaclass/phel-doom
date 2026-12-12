@@ -124,6 +124,6 @@ Losing terminal focus pauses a live run and drops held movement ([input.md](inpu
 The end screen offers `r` (fresh seed) and `R` (same seed); `q` quits.
 
 - **After death**, both retry the level you died on. `R` reuses that level's seed, so it rebuilds the identical level.
-- **After victory**, both restart at level 1 with the starting loadout. `R` passes the last level's seed, so it is not a replay of the run.
+- **After victory**, both restart at level 1 with the starting loadout. `R` reuses the original campaign seed.
 
 A death retry carries the loadout you entered the level with (`retry-loadout`, #453): owned weapons, backpack stack and the gun in hand. It does not carry weapons picked up during the attempt, because weapon-pickup cells are drawn from the run PRNG before ammo boxes; another owned weapon shifts later spawns and breaks `R`. A weapon picked up on the fatal attempt is back on the floor. Ammo does not carry: mags and reserves come fresh from `build-world`. Kills, time and lives reset, so a retry is a fresh attempt, not a checkpoint.

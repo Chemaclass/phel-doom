@@ -433,3 +433,79 @@
   (let [out (php/strtolower (php/implode "" (paint-hint-strip (buf-mk) {:hint-secs 12.0 :mouse true} 80 24)))]
     (is (str/contains? out "mouse"))
     (is (str/contains? out "space"))))
+
+(defn- plain-compass [world]
+  (php/preg_replace "/\\e\\[[0-9;]*[A-Za-z]/" ""
+                    (php/implode "" (paint-compass (buf-mk) world 80))))
+
+(def- objective-test-grid [[1 1 1 1 1]
+                           [1 0 0 0 1]
+                           [1 0 0 0 2]
+                           [1 0 0 0 1]
+                           [1 1 1 1 1]])
+
+(defn- key-objective-world [colour angle x y]
+  {:player {:x 2.5 :y 2.5 :angle angle}
+   :grid objective-test-grid :door-lock colour :held-keys #{}
+   :keycards [{:colour colour :x x :y y}]})
+
+(deftest test-compass-shows-colour-independent-key-and-exit-directions
+  (foreach [colour [:blue :red :yellow]]
+    (let [world  (key-objective-world colour 0.0 2.5 3.5)
+          before (plain-compass world)
+          after  (plain-compass (assoc world :held-keys #{colour}))]
+      (is (str/contains? before "[E]"))
+      (is (str/contains? before "KEY RIGHT"))
+      (is (str/contains? after "EXIT AHEAD")))))
+
+(deftest test-compass-uses-relative-direction-rather-than-absolute-sector
+  (let [world (key-objective-world :blue 0.0 3.5 2.5)]
+    (is (str/contains? (plain-compass world) "KEY AHEAD"))
+    (is (str/contains? (plain-compass (assoc-in world [:player :angle] (/ php/M_PI 2.0))) "KEY LEFT"))
+    (is (str/contains? (plain-compass (assoc-in world [:player :angle] php/M_PI)) "KEY BEHIND"))
+    (is (str/contains? (plain-compass (assoc-in world [:player :angle] (/ (* 3.0 php/M_PI) 2.0))) "KEY RIGHT"))))
+
+(deftest test-compass-stays-aligned-after-repeated-turns
+  (foreach [turns [-3 0 3]]
+    (let [angle (+ (* turns 2.0 php/M_PI) (/ php/M_PI 2.0))
+          text  (plain-compass (key-objective-world :yellow angle 3.5 2.5))]
+      (is (str/contains? text "[S]"))
+      (is (str/contains? text "KEY LEFT")))))
+
+(deftest test-compass-fits-between-full-health-and-low-ammo
+  (let [world (assoc (key-objective-world :blue php/M_PI 3.5 2.5)
+                     :lives 14 :armor 10 :god? true :held-keys #{:blue})
+        raw   (php/implode "" (paint-compass (buf-mk) world 80))
+        text  (plain-compass world)]
+    (is (str/contains? text "EXIT BEHIND"))
+    (is (str/contains? raw "\e[1;40H"))
+    (is (<= (php/strlen text) 24))))
+
+(deftest test-compass-direction-wraps-across-north
+  (let [world (key-objective-world :red (- (- 0.0 (/ php/M_PI 2.0)) 0.01) 2.5 1.5)]
+    (is (str/contains? (plain-compass world) "KEY AHEAD"))
+    (is (str/contains? (plain-compass (assoc-in world [:player :angle] (+ (* 1.5 php/M_PI) 0.01))) "KEY AHEAD"))))
+
+(deftest test-compass-shows-boss-then-exit-after-boss-is-defeated
+  (let [world {:player {:x 2.5 :y 2.5 :angle 0.0}
+               :grid objective-test-grid :door-lock :boss :held-keys #{}
+               :enemies [{:type :imp :alive true :x 3.5 :y 2.5}
+                         {:type :cyber :alive false :x 1.5 :y 2.5}
+                         {:type :cyber :alive true :x 2.5 :y 1.5}]}]
+    (is (str/contains? (plain-compass world) "BOSS LEFT"))
+    (is (str/contains? (plain-compass (assoc world :held-keys #{:boss})) "EXIT AHEAD"))))
+
+(deftest test-compass-handles-a-missing-target
+  (let [world {:player {:x 1.5 :y 1.5 :angle 0.0}
+               :grid [[1 1 1] [1 0 1] [1 1 1]]}]
+    (let [out (plain-compass world)]
+      (is (str/contains? out "[E]"))
+      (foreach [word ["KEY" "EXIT" "BOSS"]]
+        (is (not (str/contains? out word)))))))
+
+(deftest test-compass-rounds-relative-bearing-at-forty-five-degrees
+  (foreach [[heading target expected] [[40 50 "KEY AHEAD"] [0 44 "KEY AHEAD"] [0 46 "KEY RIGHT"]]]
+    (let [a     (php/deg2rad target)
+          world (key-objective-world :blue (php/deg2rad heading)
+                                     (+ 2.5 (php/cos a)) (+ 2.5 (php/sin a)))]
+      (is (str/contains? (plain-compass world) expected)))))

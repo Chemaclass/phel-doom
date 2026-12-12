@@ -1,10 +1,11 @@
 (ns phel-doom-tests.io.render-test
   (:require phel.test :refer [deftest is])
+  (:require phel-doom-tests.io.render-fixtures :as fixture)
   (:require phel-doom.io.render :refer [direction-char project-enemy enemy-front-visible-at? reload-reminder-visible? help-menu-rows])
   (:require phel-doom.io.render.hud :refer [pause-menu-string settings-menu-string])
   (:require phel-doom.core.settings :refer [default-settings page-fields])
   (:require phel-doom.io.render.screens :refer [intermission-rows])
-  (:require phel-doom.io.render.main :refer [floor-mip-size wall-mip-size wall-tex-mips floor-tex-mips])
+  (:require phel-doom.io.render.main :refer [frame->string floor-mip-size wall-mip-size wall-tex-mips floor-tex-mips])
   (:require phel-doom.core.settings :refer [pause-menu-index-of])
   (:require phel.string :as str))
 
@@ -334,3 +335,26 @@
     (is (some? (get floor-tex-mips sz)) (str "floor " sz))
     (is (= (php/* sz sz) (php/count (get wall-tex-mips sz)))
         (str "wall " sz " is " sz "x" sz))))
+
+(deftest test-compass-objective-is-visible-in-a-full-frame-with-map
+  (let [base   (assoc-in fixture/world [:player :angle] 0.0)
+        player (:player base)
+        world  (assoc base :show-map true :door-lock :yellow :held-keys #{}
+                      :keycards [{:colour :yellow :x (:x player) :y (inc (:y player))}]
+                      :settings {:glyphs :ascii :high-contrast true})
+        stats  (assoc fixture/stats :ascii-glyphs? true :high-contrast? true
+                      :lives 14 :max-lives 10 :armor 10 :god? true :mag 1 :ammo-reserve 0)
+        frame  (frame->string world stats 80 24)
+        plain  (php/preg_replace "/\e\\[[0-9;]*m/" "" frame)]
+    ;; Preserve cursor moves so a later overlay cannot silently cover the cue.
+    (is (= 1 (php/preg_match "/\e\\[1;1H[^\e]{34} GOD \e/u" plain)) "health ends at column 39")
+    (is (str/contains? plain "\e[1;40H[E]  S  W  N KEY RIGHT\e"))
+    (is (str/contains? plain "\e[1;65H! LOW AMMO 1 !"))
+    (is (= 1 (php/preg_match "/\e\\[2;[0-9]+H┌─MAP/u" plain)) "map starts on row 2")))
+
+(deftest test-controls-explains-objective-words
+  (let [rows (help-menu-rows 80 23 {:help-page :controls})
+        text (php/implode "" (to-array rows))]
+    (is (str/contains? text "COMPASS HINT"))
+    (is (str/contains? text "AHEAD"))
+    (is (str/contains? text "RIGHT"))))

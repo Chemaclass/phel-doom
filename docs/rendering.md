@@ -234,6 +234,14 @@ The telegraph paints after a wounded attacker's HP digit, so it takes precedence
 
 Style comes from the Crosshair setting; position is the mouse aim cell, or the screen centre with the mouse off. It paints on the BG of the cell under it: at the centre the cell the row loop captured, off-centre that column's flat wall shade. Colour precedence: kill (red `✗`), wound (yellow `×`), firing (yellow, one row up), hostile, idle. Hostile (#458) is steady red while `combat/target-in-sights?` holds (see [combat.md](combat.md#hostile-reticle-issue-458)).
 
+### Compass and objective
+
+On row 1, `paint-compass` brackets the nearest cardinal heading and tints the letter nearest the goal. The brackets stay visible when both share a letter. The label names the target (`KEY`, `BOSS` or `EXIT`) and shows `AHEAD`, `RIGHT`, `BEHIND` or `LEFT`. With no target, only the compass remains.
+
+The direction comes from the angle to the target minus the player's angle, rounded to the nearest quarter turn. The level 10 boss lock points to the live cyber until the player holds `:boss`. A colour lock points to the matching card until collection. An unlocked exit points to the centre of its door cell.
+
+At 80 columns, the compass and cue use columns 40 to 63. This leaves room for full health, armour and the low ammo warning. On smaller screens the direction drops first, then the goal name, then the compass.
+
 ### Message line and first-run hints
 
 **Message line (#456).** Row 3, left-aligned: `Picked up the BLUE keycard.`, `You got the SHOTGUN!`, a slot switch. World fields `:msg-text` / `:msg-secs` (`state/push-msg`, 2.0 s), decayed in `combat/decay-timers`. `message-visible?` needs text, time left and `vh >= 8`. It clips at the minimap's left margin, since the panel also starts on row 3. Before it, every pickup was the same tink.

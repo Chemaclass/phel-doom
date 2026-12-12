@@ -10,7 +10,7 @@ Absolute timings vary by machine. The local PHP CLI runs without OPcache or JIT.
 
 ### The tracked harness
 
-`tests/bench/frame-bench.phel` holds `defbench` rows (`phel.bench`) over one fixed scene: level 3, seed 1337, three enemies in view, shotgun held, minimap on.
+`tests/bench/frame-bench.phel` holds `defbench` rows (`phel.bench`) over one fixed scene: level 3, seed 1337, three enemies in view, shotgun held, minimap on. The courtyard in #566 changed this scene. Use the same level layout in both runs when comparing renderer costs across that change.
 
 | row | what it times |
 |---|---|

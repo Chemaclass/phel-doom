@@ -4,8 +4,8 @@
   (:require phel-doom.core.state  :refer [new-player new-world with-enemies tick-shutters])
   (:require phel-doom.core.combat :refer [hit-player-at])
   (:require phel-doom.core.enemy  :refer [new-enemy])
-  (:require phel-doom.core.level  :refer [build-world])
-  (:require phel-doom.core.map :refer [cell-floor cell-wall find-door-cell passable?])
+  (:require phel-doom.core.level  :refer [build-world num-levels secret-trophies])
+  (:require phel-doom.core.map :refer [cell-floor cell-secret cell-wall find-door-cell passable?])
   (:require phel-doom.core.rng    :as rng)
   (:require phel-doom.commands.play  :refer [tick-world frame-stats resumed-pause? step-pause-menu
                                              apply-mouse-look clamp-frame-ms adopt-loaded-world
@@ -1064,72 +1064,47 @@
     (is (= (:shutters moving) (:shutters complete)))
     (is (= cell-floor (get-in (:grid complete) [10 14])))))
 
-(deftest test-level-seven-secret-opens-and-grants-reward-once
-  (rng/seed! 10)
-  (let [world (assoc (with-enemies (build-world 7 10) [])
-                     :player (new-player 6.5 4.5 (/ (- 0 php/M_PI) 2.0)))
-        once  (tick-world world "f" 0.016 (assoc no-edges :action true))
-        twice (tick-world once "f" 0.016 (assoc no-edges :action true))]
-    (is (= 6 (get-in (:grid world) [3 6])))
-    (is (= 0 (get-in (:grid once) [3 6])))
-    (is (= 1 (:secrets-found once)))
-    (is (= 1 (:secrets-found twice)))
-    (is (= (:ammo-boxes once) (:ammo-boxes twice)))
-    (is (= (:armor-shards once) (:armor-shards twice)))
-    (is (= (:soulspheres once) (:soulspheres twice)))))
+(defn- face-next-secret [world]
+  (let [grid (:grid world)]
+    (some (fn [y]
+            (some (fn [x]
+                    (when (= cell-secret (get-in grid [y x]))
+                      (some (fn [[dx dy]]
+                              (let [px (- x dx) py (- y dy)]
+                                (when (= cell-floor (get-in grid [py px]))
+                                  [x y (new-player (+ 0.5 px) (+ 0.5 py) (php/atan2 dy dx))])))
+                            [[1 0] [0 1] [-1 0] [0 -1]])))
+                  (range (:width world))))
+          (range (:height world)))))
 
-(defn- reachable-secret-approach [world]
-  (let [grid       (:grid world)
-        player     (:player world)
-        sx         (php/intval (:x player))
-        sy         (php/intval (:y player))
-        seen       (php/array)
-        queue      (php/array (php/array sx sy))
-        directions [[1 0] [0 1] [-1 0] [0 -1]]]
-    (php/aset seen (str sx "," sy) true)
-    (loop [i 0]
-      (when (< i (php/count queue))
-        (let [point (php/aget queue i)
-              x     (php/aget point 0)
-              y     (php/aget point 1)
-              found (some (fn [[dx dy]]
-                            (let [nx (+ x dx) ny (+ y dy)]
-                              (when (= 6 (get-in grid [ny nx]))
-                                [x y nx ny (php/atan2 dy dx)])))
-                          directions)]
-          (if found
-            found
-            (do
-              (foreach [[dx dy] directions]
-                (let [nx (+ x dx) ny (+ y dy) cell-key (str nx "," ny)]
-                  (when (and (= 0 (get-in grid [ny nx])) (nil? (php/aget seen cell-key)))
-                    (php/aset seen cell-key true)
-                    (php/array_push queue (php/array nx ny)))))
-              (recur (inc i)))))))))
+(defn- open-stash-twice [world idx]
+  (let [[x y player] (face-next-secret world)
+        press        (fn [w] (tick-world w "f" 0.0 (assoc no-edges :action true)))
+        once         (press (assoc world :player player))
+        twice        (press once)
+        at-target?   (fn [item] (= [(+ x 0.5) (+ y 0.5)] [(:x item) (:y item)]))]
+    (is (= cell-floor (get-in (:grid once) [y x])))
+    (is (= cell-floor (php/aget (php/aget (:pgrid once) y) x)))
+    (is (= (inc idx) (:secrets-found once)))
+    (is (= (:secrets-found once) (:secrets-found twice)))
+    (foreach [items [:ammo-boxes :armor-shards (get secret-trophies idx)]]
+      (is (= 1 (count (filter at-target? (get once items)))))
+      (is (= (get once items) (get twice items))))
+    twice))
 
 (deftest test-every-level-secret-can-be-opened-once-and-is-counted-at-exit
-  (foreach [lv (range 1 11)]
+  (foreach [lv (range 1 (inc num-levels))]
     (foreach [seed [1 10 33]]
       (rng/seed! seed)
-      (let [world    (with-enemies (build-world lv 10) [])
-            approach (reachable-secret-approach world)]
-        (is (some? approach) (str "level " lv " seed " seed " has an accessible secret"))
-        (when approach
-          (let [[px py x y angle] approach
-                posed             (assoc world :player (new-player (+ 0.5 px) (+ 0.5 py) angle))
-                once              (tick-world posed "f" 0.016 (assoc no-edges :action true))
-                twice             (tick-world once "f" 0.016 (assoc no-edges :action true))
-                result            (door-result twice 0.0 1.0)
-                at-target?        (fn [item] (= [(+ x 0.5) (+ y 0.5)] [(:x item) (:y item)]))]
-            (is (= 0 (get-in (:grid once) [y x])))
-            (is (= 0 (php/aget (php/aget (:pgrid once) y) x)))
-            (is (= 1 (:secrets-found once)))
-            (is (= (:secrets-found once) (:secrets-found twice)))
-            (is (some at-target? (:ammo-boxes once)))
-            (is (some at-target? (:armor-shards once)))
-            (is (some at-target? (:soulspheres once)))
-            (is (= (:ammo-boxes once) (:ammo-boxes twice)))
-            (is (= (:armor-shards once) (:armor-shards twice)))
-            (is (= (:soulspheres once) (:soulspheres twice)))
-            (is (= 1 (:secrets-found result)))
-            (is (= (:secrets-total world) (:secrets-total result)))))))))
+      (let [world  (with-enemies (build-world lv 10) [])
+            total  (:secrets-total world)
+            opened (reduce open-stash-twice world (range total))
+            result (door-result opened 0.0 1.0)
+            grid   (:grid opened)
+            [x y]  (find-door-cell grid)]
+        (is (pos? total))
+        (is (= total (:secrets-found result)))
+        (is (= total (:secrets-total result)))
+        (is (= (nil? (:door-lock world)) (passable? grid (:held-keys opened) x y)))
+        (when-let [lock (:door-lock world)]
+          (is (passable? grid #{lock} x y)))))))

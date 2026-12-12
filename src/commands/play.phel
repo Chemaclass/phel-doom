@@ -1,8 +1,8 @@
 (ns phel-doom.commands.play
   (:require phel.cli :as cli)
   (:require phel.string :as str)
-  (:require phel-doom.core.state :refer [advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
-  (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? toggle-switch])
+  (:require phel-doom.core.state :refer [activate-relay advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
+  (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? switch-on? toggle-switch])
   (:require phel-doom.glue.controls :refer [continue-pressed? daily-pressed? milestones-pressed? milestone-action wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
   (:require phel-doom.core.physics  :refer [apply-physics tick-heartbeat tick-blood-drops tick-stamina])
@@ -20,7 +20,7 @@
   (:require phel-doom.io.demo     :as demo)
   (:require phel-doom.demo.phases :as showcase)
   (:require phel-doom.core.rng    :as rng)
-  (:require phel-doom.core.level    :refer [build-campaign-world num-levels place-secret-reward])
+  (:require phel-doom.core.level    :refer [build-campaign-world num-levels place-secret-reward supply-relays])
   (:require phel-doom.core.perf     :refer [target-frame-us cap-dims auto-pixel-scale auto-cal-frames])
   (:require phel-doom.core.version  :refer [version])
   (:require phel-doom.core.format   :refer [accuracy-pct run-grade])
@@ -460,7 +460,11 @@
     world
     (let [[cx cy] (cell-ahead world)]
       (cond
-        (not (switch? (:grid world) cx cy)) world
+        (not (switch? (:grid world) cx cy))                          world
+        (and (= 5 (:level world)) (contains? supply-relays [cx cy]))
+        (if (switch-on? (:grid world) cx cy)
+          world
+          (push-sfx (activate-relay world supply-relays cx cy) :switch 1.0))
         (= [cx cy] (:at (:shutters world)))
         (if (seq (:pending (:shutters world)))
           world
@@ -639,10 +643,15 @@
   [^map world fps frame-ms]
   (let [spec      (weapon-spec world)
         cue       (when-let [shutters (:shutters world)]
-                    (or (shutter-cue world)
-                        (when (and (<= (or (:msg-secs world) 0.0) 0.0)
-                                   (= (:at shutters) (cell-ahead world)))
-                          (if (= :west (:side shutters)) "F: open east shutter" "F: open west shutter"))))
+                    (let [[x y] (cell-ahead world)]
+                      (cond
+                        (and (contains? supply-relays [x y]) (switch? (:grid world) x y))
+                        (when (and (not (switch-on? (:grid world) x y)) (<= (or (:msg-secs world) 0.0) 0.0))
+                          "F: restore both relays to open the supply alcove")
+                        (seq (:pending shutters))                                          (shutter-cue world)
+                        (and (= (:at shutters) [x y]) (<= (or (:msg-secs world) 0.0) 0.0))
+                        (if (= :west (:side shutters)) "F: open east shutter" "F: open west shutter")
+                        :else                                                              nil)))
         term      (terminal-type)
         subpixel? (not (php/=== false (:subpixel (:settings world))))]
     {:fps         fps

@@ -126,6 +126,8 @@ A firing frame after #527 (minimum over 800 calls, 2026-09-23): `fire-shot` cost
 
 ## Rules for the hot path
 
+Resolve the compass target once per frame. The cardinal highlight and relative direction share one bearing. Only the exit needs a door lookup, and only the active boss lock needs an enemy lookup.
+
 ### No statement-forms in hot-loop binding values (the closure tax)
 
 The biggest win in the project: 4-10x whole-frame. Phel compiles a `let` binding whose VALUE is a statement-form (`cond`, `and`, `or`, a `let`, a `when`, a `loop`) into an immediately-invoked PHP closure. Its `use(...)` list captures EVERY local in scope, and PHP copies each one in on every call. In `frame->string`'s setup that is ~500 variables. In the per-cell loop of `emit-scene-px1` / `emit-scene-px2` it is the ~70-param scene scope. Measured in isolation: 7 such closures per cell at 200x45 cost ~168 ms/frame; the same work through a plain array register costs ~0.4 ms.

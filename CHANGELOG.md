@@ -20,6 +20,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Fixed
 
+- Show which way to turn for the key, boss or exit, even without colour.
 - Show keyboard controls when the mouse is off or unavailable.
 - Keep campaign records by difficulty and exclude practice runs, loads and late retries.
 - Show all controls and the compass guide on a second help page at 80x24.

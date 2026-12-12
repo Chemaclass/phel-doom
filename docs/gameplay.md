@@ -27,7 +27,11 @@ Controls, pickups, weapons and CLI flags. The README has a short overview; imple
 | `F5` / `F9` | Quick-save / quick-load (slot 1) |
 | `q` | Opens the pause menu on Quit; press again to quit |
 
-`TAB` is not bound. Walk into the exit door to finish the level. The compass letter toward your goal takes the keycard's colour until you hold it, then turns exit orange.
+`TAB` is not bound. Walk into the exit door to finish the level.
+
+The compass puts brackets around the direction you face. For example, `[E]` means you face east. If you see `KEY RIGHT`, turn right until you see `KEY AHEAD`. The cue points straight at the goal, so you may need to go around walls.
+
+On levels 4, 5 and 7, picking up the key changes `KEY` to `EXIT`. On level 10, follow `BOSS` until the boss falls, then follow `EXIT`.
 
 Mouselook works alongside the keyboard controls. See the **Mouse** and **Sensitivity** settings in [settings.md](settings.md#fields) and [input.md](input.md#mouse-look-issue-246). Pitch drives aim: a shot must land on the drawn sprite, and the crosshair turns red while one would connect ([combat.md](combat.md#vertical-aim-gate-look-updown)). Terminal quirks (kitty, tmux): [input.md](input.md).
 

@@ -10,6 +10,7 @@
   (:require phel-doom.core.projection :refer [wall-px weapon-bob-rows weapon-bob-cols])
   (:require phel-doom.core.format :refer [format-duration])
   (:require phel-doom.core.map :refer [find-door-cell])
+  (:require phel-doom.core.state :refer [max-lives])
   (:require phel-doom.core.settings :refer [hud-glyph]))
 
 ;; Each fn appends one logical UI overlay to the `parts` PHP-array via
@@ -827,106 +828,101 @@
                        col0 "H" label)))))
   parts)
 
-(defn- sector-for-angle
-  "World-radian angle → cardinal sector index 0..3 (E S W N) — same
-   mapping the compass uses for the player's facing arrow."
-  [^float angle]
-  (let [norm (php/fmod (php/+ angle (php/* 4.0 php/M_PI))
-                       (php/* 2.0 php/M_PI))]
-    (mod (php/intval (php/+ 0.5 (php// norm (php// php/M_PI 2.0)))) 4)))
+(defn- sector-for-angle [^float angle]
+  ;; Round before wrapping so negative angles work after any number of turns.
+  (let [turns (php// angle (php// php/M_PI 2.0))]
+    (mod (php/intval (php/floor (php/+ turns 0.5))) 4)))
 
-(defn- bearing-sector
-  "Sector index (0..3 E/S/W/N) of the vector from player to target
-   cell (tx, ty). Nil-safe: returns nil if either coord is nil."
+(defn- bearing-angle
   [world ^float tx ^float ty]
   (let [px (:x (:player world))
         py (:y (:player world))]
-    (sector-for-angle (php/atan2 (php/- ty py) (php/- tx px)))))
+    (php/atan2 (php/- ty py) (php/- tx px))))
 
 (defn- quest-target-hint
-  "Compass directional helper. Returns `{:sector 0..3 :tag kw}`
-   where `:tag` is:
-     :blue / :red / :yellow
-                   — point at the matching un-picked keycard on a
-                     locked level (player still needs the key)
-     :door         — point at the exit door (the key is already in
-                     hand, or the level was never locked)
-   nil — nothing useful to point at (no door in grid; defensive).
-
-   Door tint reuses the in-world door SGR colour (orange) so the
-   compass cue and the 3D door glyph read as the same artifact."
   [world]
   (let [lock      (:door-lock world)
         held      (or (:held-keys world) #{})
         cards     (or (:keycards world) [])
-        need-key? (and lock (not (contains? held lock)))]
+        need-key? (and lock (not (contains? held lock)))
+        boss      (when (and need-key? (= lock :boss))
+                    (find (fn [enemy] (and (= (:type enemy) :cyber) (:alive enemy)))
+                          (:enemies world)))]
     (cond
-      need-key?
-      (let [match (first (filter (fn [k] (php/=== (:colour k) lock)) cards))]
+      boss
+      {:angle (bearing-angle world (:x boss) (:y boss)) :tag :boss}
+
+      (and need-key? (not= lock :boss))
+      (let [match (find (fn [k] (php/=== (:colour k) lock)) cards)]
         (if (php/=== match nil)
           nil
-          {:sector (bearing-sector world (:x match) (:y match))
-           :tag    lock}))
+          {:angle (bearing-angle world (:x match) (:y match)) :tag lock}))
 
       :else
       (let [door (find-door-cell (:grid world))]
         (if (php/=== door nil)
           nil
           (let [[dx dy] door]
-            ;; Aim at cell-centre so 0.5 nudges don't bias the sector
-            ;; toward the cell's upper-left corner.
-            {:sector (bearing-sector world (php/+ dx 0.5) (php/+ dy 0.5))
-             :tag    :door}))))))
+            {:angle (bearing-angle world (php/+ dx 0.5) (php/+ dy 0.5))
+             :tag :door}))))))
+
+(defn- health-hud-width [world]
+  (let [shown (php/max 0 (php/min (or (:lives world) 0) (php/+ max-lives 4)))
+        slots (php/max (php/intdiv (php/+ max-lives 1) 2)
+                       (php/intdiv (php/+ shown 1) 2))]
+    (php/+ (php/* slots 2)
+           (php/* (php/max 0 (or (:armor world) 0)) 2)
+           (if (:god? world) 5 0))))
 
 (defn paint-compass
-  "Top-centre 4-letter cardinal strip. Three highlights stack:
-     - yellow bold = player's facing sector (always shown)
-     - tinted bold = QUEST TARGET sector — points at the keycard
-       (blue / red / yellow, lock colour) on locked levels until the player
-       grabs the card, then switches to the exit door (orange,
-       SGR 214 to match the in-world door glyph).
-   Quest tint wins over facing tint on the same letter so the cue
-   stays visible when the player is already aimed at the right
-   cardinal. Other letters render dim white on the dark HUD strip."
+  "Bracket the facing cardinal and label the goal's relative direction.
+   Keep the goal tint and shorten its text when the top row has less room."
   [parts world vw]
-  ;; paint-compass takes `world` (not the stats map), so it reads the
-  ;; high-contrast setting straight from `:settings` rather than the
-  ;; stats `:high-contrast?` the other HUD paints use. Both resolve the
-  ;; same value (frame-stats derives `:high-contrast?` from this), so they
-  ;; can't diverge within a render pass.
-  (let [hc?    (boolean (:high-contrast (:settings world)))
-        ;; High-contrast (#200): bold white non-facing letters instead of
-        ;; the default dim (SGR 2) white that washes out on poor terminals.
-        other  (if hc? "\e[40;97;1m" "\e[40;2;97m")
-        pang   (or (:angle (:player world)) 0.0)
-        facing (sector-for-angle pang)
-        quest  (quest-target-hint world)
-        q-sec  (when quest (:sector quest))
-        q-sgr  (cond
-                 (php/=== (and quest (:tag quest)) :blue)   "\e[40;94;1m"
-                 (php/=== (and quest (:tag quest)) :red)    "\e[40;91;1m"
-                 (php/=== (and quest (:tag quest)) :yellow) "\e[40;93;1m"
-                 (php/=== (and quest (:tag quest)) :door)   "\e[40;38;5;214;1m"
-                 :else                                      nil)
-        labels ["E" "S" "W" "N"]
-        cells  (loop [i 0 acc ""]
-                 (if (php/>= i 4)
-                   acc
-                   (recur (php/+ i 1)
-                          (str acc
-                               (cond
-                                 (and q-sgr (php/=== i q-sec))
-                                 (str q-sgr (get labels i) "\e[0m")
-
-                                 (php/=== i facing)
-                                 (str "\e[40;1;93m" (get labels i) "\e[0m")
-
-                                 :else
-                                 (str other (get labels i) "\e[0m"))
-                               (if (php/< i 3) "\e[40m  " "")))))]
-    (buf-push parts
-              (str "\e[1;" (php/max 1 (php/- (php/intdiv vw 2) 3))
-                   "H" cells)))
+  (let [;; At 80 columns, full hearts, armour and GOD occupy at most 39 cells.
+        col  (php/max (if (php/>= vw 80) 40 (php/+ (health-hud-width world) 1))
+                      (php/- (php/intdiv vw 2) 3))
+        ;; Leave a blank column before the right-aligned low-ammo warning.
+        room (php/- vw col 16)]
+    (when (php/>= room 12)
+      (let [hc?    (boolean (:high-contrast (:settings world)))
+            other  (if hc? "\e[40;97;1m" "\e[40;2;97m")
+            pang   (or (:angle (:player world)) 0.0)
+            facing (sector-for-angle pang)
+            quest  (quest-target-hint world)
+            q-sec  (when quest (sector-for-angle (:angle quest)))
+            q-sgr  (cond
+                     (php/=== (and quest (:tag quest)) :blue)   "\e[40;94;1m"
+                     (php/=== (and quest (:tag quest)) :red)    "\e[40;91;1m"
+                     (php/=== (and quest (:tag quest)) :yellow) "\e[40;93;1m"
+                     (php/=== (and quest (:tag quest)) :door)   "\e[40;38;5;214;1m"
+                     (php/=== (and quest (:tag quest)) :boss)   "\e[40;38;5;196;1m"
+                     :else                                      nil)
+            goal   (when quest (case (:tag quest) :door "EXIT" :boss "BOSS" "KEY"))
+            cue    (when quest
+                     (str goal " " (get ["AHEAD" "RIGHT" "BEHIND" "LEFT"]
+                                        (sector-for-angle (php/- (:angle quest) pang)))))
+            text   (cond
+                     (and cue (php/<= (php/strlen cue) (php/- room 13)))   cue
+                     (and goal (php/<= (php/strlen goal) (php/- room 13))) goal
+                     :else                                                 nil)
+            labels ["E" "S" "W" "N"]
+            cells  (loop [i 0 acc ""]
+                     (if (php/>= i 4)
+                       acc
+                       (recur (php/+ i 1)
+                              (str acc
+                                   (cond
+                                     (and q-sgr (php/=== i q-sec)) q-sgr
+                                     (php/=== i facing)            "\e[40;1;93m"
+                                     :else                         other)
+                                   (if (php/=== i facing)
+                                     (str "[" (get labels i) "]")
+                                     (get labels i))
+                                   "\e[0m"
+                                   (if (php/< i 3) "\e[40m  " "")))))]
+        (buf-push parts
+                  (str "\e[1;" col "H" cells
+                       (if text (str "\e[40;97;1m " text "\e[0m") ""))))))
   parts)
 
 (defn paint-enemy-hp-flashes

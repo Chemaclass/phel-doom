@@ -1,6 +1,8 @@
 (ns phel-doom-tests.io.savegame-test
   (:require phel.test :refer [deftest is])
-  (:require phel-doom.core.state :refer [new-world new-player with-enemies])
+  (:require phel-doom.core.state :refer [new-world new-player with-enemies tick-shutters])
+  (:require phel-doom.core.level :refer [build-world])
+  (:require phel-doom.commands.play :refer [tick-world])
   (:require phel-doom.io.savegame :as savegame)
   (:require phel-doom.io.savegame :refer [encode decode world->savestring savestring->world save-version]))
 
@@ -221,3 +223,20 @@
   (let [world (new-world grid (new-player 1.5 2.5 0.0))]
     (is (nil? (savestring->world (world->savestring (assoc-in world [:player :pitch] "broken")))))
     (is (some? (savestring->world (world->savestring (update world :player dissoc :pitch)))))))
+
+(deftest test-save-load-preserves-in-progress-shutters
+  (let [base     (assoc (with-enemies (build-world 5 10) [])
+                        :player (new-player 14.5 17.5 (/ (- 0 php/M_PI) 2.0))
+                        :keycards [] :ammo-boxes [] :armor-shards [] :hearts [] :armors []
+                        :berserks [] :invulns [] :soulspheres [] :backpacks [] :weapon-pickups [])
+        running  (tick-world base "f" 0.0 {:action true})
+        halfway  (tick-shutters running 1.85)
+        restored (savestring->world (world->savestring halfway))
+        expected (tick-shutters halfway 3.2)
+        actual   (tick-shutters restored 3.2)]
+    (is (= (:shutters halfway) (:shutters restored)))
+    (is (= (:grid halfway) (:grid restored)))
+    (is (empty? (get-in actual [:shutters :pending])))
+    (is (= (:grid expected) (:grid actual)))
+    (is (= (:shutters expected) (:shutters actual)))
+    (is (= 0 (php/aget (php/aget (:pgrid actual) 13) 18)))))

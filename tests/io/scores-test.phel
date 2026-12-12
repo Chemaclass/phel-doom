@@ -1,7 +1,7 @@
 (ns phel-doom-tests.io.scores-test
   (:require phel.test :refer [deftest is])
   (:require phel-doom.io.scores :refer [merge-run empty-scores load-scores
-                                        update-scores! scores-write-failed?]))
+                                        update-scores! update-level-time! scores-write-failed?]))
 
 ;; The merge tests are pure. The persistence tests run against an
 ;; isolated temp $HOME so they never touch the user's real
@@ -19,6 +19,7 @@
       (finally
         (php/putenv (str "HOME=" prev))
         (when (php/file_exists file) (php/unlink file))
+        (when (php/is_file (str file ".lock")) (php/unlink (str file ".lock")))
         (php/rmdir tmp)))))
 
 (deftest test-merge-run-from-empty-keeps-current
@@ -158,3 +159,70 @@
        (php/chmod dir 0700)
        (is (= true (scores-write-failed?))))
      (update-scores! :normal 1 1 1 false))))
+
+(deftest test-first-level-clear-saves-a-subsecond-best
+  (with-temp-home
+   (fn []
+     (is (= {:level 1 :elapsed-ms 250 :previous-ms nil}
+            (update-level-time! :normal 1 250)))
+     (is (= 250 (get-in (load-scores) [:level-times :normal 1]))))))
+
+(deftest test-level-times-compare-before-updating
+  (with-temp-home
+   (fn []
+     (update-level-time! :normal 1 500)
+     (is (= {:level 1 :elapsed-ms 400 :previous-ms 500} (update-level-time! :normal 1 400)))
+     (is (= {:level 1 :elapsed-ms 400 :previous-ms 400} (update-level-time! :normal 1 400)))
+     (is (= {:level 1 :elapsed-ms 600 :previous-ms 400} (update-level-time! :normal 1 600)))
+     (is (= 400 (get-in (load-scores) [:level-times :normal 1]))))))
+
+(deftest test-level-times-are-separated-by-difficulty-and-level
+  (with-temp-home
+   (fn []
+     (update-level-time! :normal 1 123)
+     (update-level-time! :normal 2 456)
+     (update-level-time! :hard 1 789)
+     (is (= 123 (get-in (load-scores) [:level-times :normal 1])))
+     (is (= 456 (get-in (load-scores) [:level-times :normal 2])))
+     (is (= 789 (get-in (load-scores) [:level-times :hard 1]))))))
+
+(deftest test-practice-level-time-does-not-create-a-file
+  (with-temp-home
+   (fn []
+     (is (nil? (update-level-time! nil 1 5)))
+     (is (not (php/file_exists (scores-file)))))))
+
+(deftest test-level-time-preserves-full-campaign-and-legacy-records
+  (with-temp-home
+   (fn []
+     (php/file_put_contents (scores-file) "{\"best-kills\":42,\"best-level\":10,\"fastest-victory-s\":180}")
+     (update-scores! :normal 30 10 300 true)
+     (update-level-time! :normal 10 250)
+     (update-scores! :normal 31 10 290 true)
+     (let [book (load-scores)]
+       (is (= 250 (get-in book [:level-times :normal 10])))
+       (is (= 290 (get-in book [:campaigns :normal :fastest-victory-s])))
+       (is (= 180 (get-in book [:legacy :fastest-victory-s])))))))
+
+(deftest test-failed-level-time-write-preserves-old-record-and-warning
+  (with-temp-home
+   (fn []
+     (update-level-time! :normal 1 300)
+     (let [contents (php/file_get_contents (scores-file))
+           dir      (php/getenv "HOME")]
+       (php/chmod dir 0500)
+       (let [prev (php/error_reporting 0)]
+         (update-level-time! :normal 1 100)
+         (php/error_reporting prev))
+       (php/chmod dir 0700)
+       (is (= contents (php/file_get_contents (scores-file))))
+       (is (scores-write-failed?))
+       (update-scores! :normal 1 1 1 false)
+       (is (scores-write-failed?))))))
+
+(deftest test-zero-millisecond-time-is-an-existing-best
+  (with-temp-home
+   (fn []
+     (update-level-time! :normal 1 0)
+     (is (= {:level 1 :elapsed-ms 1 :previous-ms 0} (update-level-time! :normal 1 1)))
+     (is (= 0 (get-in (load-scores) [:level-times :normal 1]))))))

@@ -24,6 +24,22 @@
             {} difficulty-choices)
     {}))
 
+(defn- read-level-times [data]
+  (if (php/is_array data)
+    (reduce (fn [times difficulty]
+              (let [levels (php/aget data (name difficulty))
+                    valid  (if (php/is_array levels)
+                             (reduce (fn [out level]
+                                       (let [value (php/aget levels (str level))]
+                                         (if (and (php/is_numeric value) (php/>= value 0))
+                                           (assoc out level (php/intval value))
+                                           out)))
+                                     {} (range 1 11))
+                             {})]
+                (if (empty? valid) times (assoc times difficulty valid))))
+            {} difficulty-choices)
+    {}))
+
 (defn load-scores
   "Read campaign bests by difficulty. Old flat files have no known difficulty."
   []
@@ -33,8 +49,10 @@
     (cond
       (not (php/is_array data))                                                        empty-book
       (php/array_key_exists "campaigns" data)
-      {:campaigns (read-campaigns (php/aget data "campaigns"))
-       :legacy (read-bests (php/aget data "legacy"))}
+      (let [book  {:campaigns (read-campaigns (php/aget data "campaigns"))
+                   :legacy (read-bests (php/aget data "legacy"))}
+            times (read-level-times (php/aget data "level-times"))]
+        (if (empty? times) book (assoc book :level-times times)))
       (some (fn [field] (php/array_key_exists (name field) data)) (keys empty-scores))
       (assoc empty-book :legacy (read-bests data))
       :else                                                                            empty-book)))
@@ -42,13 +60,40 @@
 (def- write-failed (atom false))
 
 (defn scores-write-failed?
-  "True when the last scores write could not reach the file."
+  "True when a scores write failed during this session."
   []
   @write-failed)
 
 (defn- write-scores! [book]
-  (reset! write-failed
-          (php/=== false (php/file_put_contents (scores-path) (php/json_encode (phel->php book))))))
+  (let [path     (scores-path)
+        tmp      (php/tempnam (php/dirname path) ".phel-doom-scores-")
+        json     (php/json_encode (phel->php book))
+        written? (and tmp json
+                      (php/=== (php/strlen json) (php/file_put_contents tmp json))
+                      (php/rename tmp path))]
+    (when (and tmp (php/is_file tmp)) (php/unlink tmp))
+    (when-not written? (reset! write-failed true))
+    written?))
+
+(defn- update-book! [change]
+  ;; The score file is replaced on save. Lock a stable path across the read and write.
+  (let [lock (php/fopen (str (scores-path) ".lock") "c")]
+    (try
+      (let [locked?          (and lock (php/flock lock php/LOCK_EX))
+            [updated result] (change (load-scores))]
+        (when updated
+          (if locked? (write-scores! updated) (reset! write-failed true)))
+        result)
+      (finally (when lock (php/fclose lock))))))
+
+(defn update-level-time! [difficulty level elapsed-ms]
+  (when (some? difficulty)
+    (update-book!
+     (fn [book]
+       (let [path     [:level-times difficulty level]
+             previous (get-in book path)]
+         [(when (or (nil? previous) (< elapsed-ms previous)) (assoc-in book path elapsed-ms))
+          {:level level :elapsed-ms elapsed-ms :previous-ms previous}])))))
 
 (defn merge-run
   "Pure merge: fold a finished run's stats (kills, level, survived-s,
@@ -68,11 +113,11 @@
 (defn update-scores!
   "Merge a campaign result into its difficulty. Practice runs pass nil and only read."
   [difficulty kills level survived-s victory?]
-  (let [book (load-scores)]
-    (if (nil? difficulty)
-      book
-      (let [prev    (or (get-in book [:campaigns difficulty]) empty-scores)
-            bests   (merge-run prev kills level survived-s victory?)
-            updated (assoc-in book [:campaigns difficulty] bests)]
-        (write-scores! updated)
-        updated))))
+  (if (nil? difficulty)
+    (load-scores)
+    (update-book!
+     (fn [book]
+       (let [path    [:campaigns difficulty]
+             prev    (or (get-in book path) empty-scores)
+             updated (assoc-in book path (merge-run prev kills level survived-s victory?))]
+         [updated updated])))))

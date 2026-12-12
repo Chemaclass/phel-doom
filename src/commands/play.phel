@@ -24,7 +24,7 @@
   (:require phel-doom.core.perf     :refer [target-frame-us cap-dims auto-pixel-scale auto-cal-frames])
   (:require phel-doom.core.version  :refer [version])
   (:require phel-doom.core.format   :refer [accuracy-pct run-grade])
-  (:require phel-doom.io.scores   :refer [empty-scores update-scores! scores-write-failed?])
+  (:require phel-doom.io.scores   :refer [empty-scores update-level-time! update-scores! scores-write-failed?])
   (:require phel-doom.io.render   :refer [render! clear-screen
                                           read-perf-snapshot scene-rows
                                           render-start-menu render-settings!
@@ -881,14 +881,15 @@
 (defn- play-door-sfx [^map world]
   (when (:sound-on world) (play-sfx! :door)))
 
-(defn- door-result
+(defn door-result
   "When the player steps on a door: either victory (final level) or
    the next-level result."
   [^map world ^float t-start ^float now]
-  (play-door-sfx world)
-  (if (php/>= (:level world) num-levels)
-    (result-end :victory world t-start now)
-    (result-next-level world t-start now)))
+  (assoc (if (php/>= (:level world) num-levels)
+           (result-end :victory world t-start now)
+           (result-next-level world t-start now))
+         :cleared-level (:level world)
+         :level-ms (php/intval (php/round (php/* 1000 (:game-time world))))))
 
 ;; =====================================================================
 ;; § Game loop (one level)
@@ -1221,7 +1222,8 @@
                   (do (persist-settings! world') :restart)
                   (php/<= (:lives world') 0)          (do (death-beat! world' fps frame-ms rows cols px2?)
                                                           (result-end :game-over world' t-start now))
-                  (on-door? world')                   (door-result      world' t-start now)
+                  (on-door? world')                   (do (play-door-sfx world')
+                                                          (door-result world' t-start now))
                   :else                               (recur world' now ms
                                                              (fps-from-ms ms)
                                                              now-keys
@@ -1282,12 +1284,12 @@
         (redraw-if-resized dims rows cols)
         (when (menu-redraw? frame dims [rows cols] nil nil)
           (render-intermission-screen cols rows
-                                      (php/- (:level result) 1)
+                                      (:cleared-level result)
                                       (:level-name result)
                                       (:kills result)
                                       (or (:secrets-found result) 0)
                                       (or (:secrets-total result) 0)
-                                      (or (:survived-s result) 0)))
+                                      (php/intdiv (:level-ms result) 1000) (:split result)))
         (php/usleep menu-frame-us)
         (let [pressed (drain-keys)]
           (cond
@@ -1375,7 +1377,8 @@
         scores     {:difficulty difficulty
                     :practice? (nil? category)
                     :bests (or (get-in book [:campaigns difficulty]) empty-scores)
-                    :legacy (:legacy book)}
+                    :legacy (:legacy book)
+                    :split (:split result)}
         choice     (maybe-restart end-fn k t (:level result) (:level-name result)
                                   scores (run-summary stats))]
     (cond
@@ -1505,7 +1508,11 @@
           options {:difficulty (:difficulty w0) :god? god? :armory? armory?
                    :full-map? full-map? :demo-phase demo-phase :replay? (demo/replaying?)}
           entry   (if resume (adopt-loaded-world w2 w1b) w3d)
-          result  (game-loop entry max-rows max-cols)]
+          outcome (game-loop entry max-rows max-cols)
+          result  (if (and (map? outcome) (:cleared-level outcome))
+                    (let [eligible (record-difficulty (merge-run-stats carry-stats outcome) options)]
+                      (assoc outcome :split (update-level-time! eligible (:cleared-level outcome) (:level-ms outcome))))
+                    outcome)]
       (cond
         (= result :quit)
         nil

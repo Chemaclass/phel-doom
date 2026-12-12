@@ -94,6 +94,20 @@
                                     (best-victory-cell (or (:fastest-victory-s scores) 0)))
                                width) "\e[0m")])
 
+(defn- level-time [ms]
+  (php/sprintf "%d:%02d.%03d" (php/intdiv ms 60000) (php/% (php/intdiv ms 1000) 60) (php/% ms 1000)))
+
+(defn- split-rows [split width]
+  (when split
+    (let [row      (fn [text] (str "\e[97m" (end-row-text (str "  " text) width) "\e[0m"))
+          previous (:previous-ms split)]
+      (vec (concat
+            [(row (str "L" (:level split) " time: " (level-time (:elapsed-ms split))))]
+            (if (nil? previous)
+              [(row "First clear")]
+              [(row (str "best: " (level-time previous)))
+               (row (str "difference: " (php/sprintf "%+.3fs" (php// (php/- (:elapsed-ms split) previous) 1000.0))))]))))))
+
 (defn- end-rows
   [title-sgr title did-what kills survived-s level level-name scores summary rows width]
   (let [bl            (end-row-text "" width)
@@ -110,7 +124,9 @@
                                  [(stat (str did-what " L" level " " level-name))
                                   (stat (str "kills:    " kills))
                                   (stat (str "time:     " (format-duration survived-s)))]))
-        available     (php/max 0 (php/- budget (count heading) (count run-rows) (count replay)))
+        split-block   (vec (take (php/max 0 (php/- budget (count heading) (count run-rows) (count replay)))
+                                 (or (split-rows (:split scores) width) [])))
+        available     (php/max 0 (php/- budget (count heading) (count run-rows) (count replay) (count split-block)))
         best-block    (vec (concat
                             [:sep (end-centre (str difficulty " CAMPAIGN BESTS") width "\e[93;1m")]
                             (best-rows (:bests scores) width)))
@@ -148,7 +164,7 @@
         padding?      (php/>= (php/- after-summary (count credits)) 2)]
     (vec (concat
           (if padding? [bl] [])
-          heading run-rows
+          heading run-rows split-block
           (if show-summary? sum-rows [])
           (if show-bests? best-block [])
           (if show-legacy? legacy-block [])
@@ -357,7 +373,7 @@
   "Interior rows for the between-level card (#470): what you just did on
    the level you finished. Pure so the content is testable without the
    ANSI wash."
-  [level level-name kills secrets-found secrets-total ^int survived-s width]
+  [level level-name kills secrets-found secrets-total ^int survived-s width & [split]]
   (let [bl   (end-row-text "" width)
         stat (fn [text] (str "\e[97m" (end-row-text (str "  " text) width) "\e[0m"))]
     (vec (concat
@@ -369,24 +385,18 @@
           (if (php/> (or secrets-total 0) 0)
             [(stat (str "secrets:  " secrets-found "/" secrets-total))]
             [])
-          [(stat (str "time:     " (format-duration survived-s)))
-           bl
+          (or (split-rows split width) [(stat (str "time:     " (format-duration survived-s)))])
+          [bl
            (end-centre "press any key" width "\e[2;97m")
            bl]))))
 
 (defn render-intermission-screen
-  "Between-level card (#470): the level you just finished, its kills,
-   its secrets and its time, on a dark wash. Same responsive box as the
-   end screens.
-
-   Level exits used to jump straight into the next level, so the
-   per-level numbers `run-stat-fields` already tracked were never shown
-   until the run was over - and the door was a cut rather than a beat."
-  [cols rows level level-name kills secrets-found secrets-total ^int survived-s]
+  "Show the cleared level, its results and an optional previous-best comparison."
+  [cols rows level level-name kills secrets-found secrets-total ^int survived-s & [split]]
   (let [w (end-box-width-for cols)]
     (render-end-screen cols rows "\e[48;5;235m"
                        (intermission-rows level level-name kills secrets-found
-                                          secrets-total survived-s w)
+                                          secrets-total survived-s w split)
                        w)))
 
 (defn render-death-screen

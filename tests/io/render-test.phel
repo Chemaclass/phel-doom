@@ -4,7 +4,7 @@
   (:require phel-doom.io.render :refer [direction-char project-enemy enemy-front-visible-at? reload-reminder-visible? help-menu-rows])
   (:require phel-doom.io.render.hud :refer [pause-menu-string settings-menu-string])
   (:require phel-doom.core.settings :refer [default-settings page-fields])
-  (:require phel-doom.io.render.screens :refer [intermission-rows])
+  (:require phel-doom.io.render.screens :refer [intermission-rows render-victory-screen])
   (:require phel-doom.io.render.main :refer [frame->string floor-mip-size wall-mip-size wall-tex-mips floor-tex-mips])
   (:require phel-doom.core.settings :refer [pause-menu-index-of])
   (:require phel.string :as str))
@@ -358,3 +358,47 @@
     (is (str/contains? text "COMPASS HINT"))
     (is (str/contains? text "AHEAD"))
     (is (str/contains? text "RIGHT"))))
+
+(defn- split-card [elapsed previous]
+  (php/implode "" (to-array (intermission-rows 1 "imps" 4 0 0 99 36
+                                               {:level 1 :elapsed-ms elapsed :previous-ms previous}))))
+
+(deftest test-level-time-comparison-shows-the-previous-best-and-signed-difference
+  (let [faster (split-card 1277 1500)
+        slower (split-card 1500 1277)
+        tie    (split-card 1277 1277)]
+    (is (str/contains? faster "0:01.277"))
+    (is (str/contains? faster "best: 0:01.500"))
+    (is (str/contains? faster "-0.223s"))
+    (is (str/contains? slower "+0.223s"))
+    (is (str/contains? tie "+0.000s"))
+    (is (not (str/contains? faster "1:39")))))
+
+(deftest test-first-clear-keeps-zero-and-subsecond-times
+  (is (str/contains? (split-card 277 nil) "First clear"))
+  (is (str/contains? (split-card 277 nil) "0:00.277"))
+  (is (str/contains? (split-card 277 0) "best: 0:00.000"))
+  (is (not (str/contains? (split-card 277 0) "First clear"))))
+
+(deftest test-final-level-comparison-fits-the-victory-screen
+  (php/ob_start)
+  (render-victory-screen 80 24 30 180 10 "arena"
+                         {:difficulty :normal :bests {} :split {:level 10 :elapsed-ms 1277 :previous-ms 1500}}
+                         {:accuracy 50 :damage-taken 2 :grade "B"})
+  (let [out (php/ob_get_clean)]
+    (is (str/contains? out "L10 time: 0:01.277"))
+    (is (str/contains? out "best: 0:01.500"))
+    (is (str/contains? out "-0.223s"))
+    (is (str/contains? out "RANK  B"))
+    (is (str/contains? out "r new  R same  q quit"))
+    (let [matches (php/array)]
+      (php/preg_match_all "/\\x1b\\[(\\d+);\\d+H/" out matches)
+      (foreach [row (php/aget matches 1)] (is (<= (php/intval row) 24))))))
+
+(deftest test-level-time-comparison-rows-stay-inside-the-card
+  (foreach [width [22 30 36]]
+    (let [rows (intermission-rows 10 "arena" 30 2 2 99 width
+                                  {:level 10 :elapsed-ms 1277 :previous-ms 1500})]
+      (is (<= (count rows) 22))
+      (foreach [row rows]
+        (is (<= (php/strlen (php/preg_replace "/\\x1b\\[[0-9;]*m/" "" row)) width))))))

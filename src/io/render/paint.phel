@@ -4,10 +4,10 @@
   (:require phel-doom.io.render.buffer :refer [buf-get buf-push])
   (:require phel-doom.io.render.palette :refer [fg-cache bg-cache])
   (:require phel-doom.io.render.sprites :refer [sprites-enabled?])
-  (:require phel-doom.io.render.frame-math :refer [sprite-h aggro-distance visuals-for-type enemy-front-visible-at?])
+  (:require phel-doom.io.render.frame-math :refer [sprite-h aggro-distance visuals-for-type enemy-front-visible-at? project-enemy])
   (:require phel-doom.io.render.weapon-sprites-data :refer [baked-weapons weapon-flashes])
   (:require phel-doom.core.engine :refer [proj-dist])
-  (:require phel-doom.core.projection :refer [wall-px weapon-bob-rows weapon-bob-cols])
+  (:require phel-doom.core.projection :refer [wall-px project-height weapon-bob-rows weapon-bob-cols])
   (:require phel-doom.core.format :refer [format-duration])
   (:require phel-doom.core.map :refer [find-door-cell])
   (:require phel-doom.core.state :refer [max-lives])
@@ -430,24 +430,56 @@
    the way to everything else - in the order a new player needs them."
   " WASD move   mouse / arrows look   SPACE fire   F use   H help ")
 
-(defn paint-hint-strip
-  "One dim, steady line of key hints along the bottom of the viewport
-   while `:hint-secs` is running (#467).
+(def- checkpoint-arch-stones
+  (mapv (fn [i]
+          {:x (php/+ 7.02 (php/* i (php// 0.96 63.0))) :y 10.5
+           :paint (if (php/< (php/% i 16) 8) "\e[43;30m=" "\e[47;30m=")})
+        (range 64)))
 
-   A first-time player landed in L1 with no reminder of the controls at
-   all: the help panel exists but has to be discovered, and the objective
-   splash says what to do, never how. Shown on the first level only, for
-   fifteen seconds or until the player has moved, turned and fired -
-   whichever comes first. Suppressed under `vh` 12 and clipped to the
-   viewport, so a small terminal keeps its scene."
+(defn paint-checkpoint-arch
+  "Project the striped lintel across the checkpoint opening on its south approach."
+  [parts world ^int vw ^int vh dists edists ^int scale ^int pitch-offset mini-left mini-top mini-bottom]
+  (let [player   (:player world)
+        last-col #php[-1]]
+    (when (and (:checkpoint? world) (php/> (:y player) 11.0) (php/< (php/sin (:angle player)) 0.0))
+      (foreach [stone checkpoint-arch-stones]
+        (let [proj (project-enemy stone player vw)
+              col  (if proj (:col proj) -1)
+              dist (if proj (:dist proj) 0.0)
+              row  (if proj
+                     (php/+ 1 pitch-offset (php/intval (php/floor (project-height proj-dist vh dist 0.5 1.0))))
+                     -1)]
+          (when (and (php/!== col (php/aget last-col 0))
+                     (php/>= col 0) (php/< col vw)
+                     (php/>= row 3) (php/< row (php/- vh 1))
+                     (or (php/< col mini-left) (php/< row (php/+ mini-top 1)) (php/> row (php/+ mini-bottom 1)))
+                     (enemy-front-visible-at? dist (php/intdiv col scale) dists edists))
+            (buf-push parts (str "\e[" row ";" (php/+ col 1) "H" (:paint stone) "\e[0m"))
+            (php/aset last-col 0 col))))))
+  parts)
+
+(defn paint-hint-strip
+  "Show the current checkpoint step or the timed first-run controls.
+   Clip the bottom-row hint to the viewport and hide it below 12 rows."
   [parts stats ^int vw ^int vh]
-  (when (and (php/> (or (get stats :hint-secs) 0.0) 0.0) (php/>= vh 12))
-    (let [row  (php/max 1 (php/- vh 1))
-          hint (if (php/=== false (:mouse stats))
-                 " WASD move   arrows look   SPACE fire   F use   H help "
-                 onboarding-hint-text)
-          txt  (php/mb_substr hint 0 (php/max 1 vw))]
-      (buf-push parts (str "\e[" row ";1H\e[40;2;97m" txt "\e[0m"))))
+  (let [checkpoint (case (:checkpoint-hint stats)
+                     :move " W move forward "
+                     :turn " Turn left through the arch "
+                     :use  " F open marked recess, turn left to proceed "
+                     nil)]
+    (when (and (php/>= vh 12) (or checkpoint (php/> (or (get stats :hint-secs) 0.0) 0.0)))
+      (let [row  (php/max 1 (php/- vh 1))
+            hint (if checkpoint
+                   checkpoint
+                   (if (:checkpoint? stats)
+                     (if (php/=== false (:mouse stats))
+                       " WASD move   arrows look   SPACE fire   H help "
+                       " WASD move   mouse / arrows look   SPACE fire   H help ")
+                     (if (php/=== false (:mouse stats))
+                       " WASD move   arrows look   SPACE fire   F use   H help "
+                       onboarding-hint-text)))
+            txt  (php/mb_substr hint 0 (php/max 1 vw))]
+        (buf-push parts (str "\e[" row ";1H\e[40;2;97m" txt "\e[0m")))))
   parts)
 
 (defn paint-save-flash

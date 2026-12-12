@@ -2,6 +2,10 @@
 
 Controls, pickups, weapons and CLI flags. The README has a short overview; implementation details are in [combat.md](combat.md), [monsters.md](monsters.md), [level-system.md](level-system.md).
 
+## The first checkpoint
+
+Walk forward with `W`. At the end of the lane, turn left and walk through the arch into the yard. The exit is on the far wall. You can finish without stopping at the marked recess. Press `F` while facing it at close range to open the stash, even after the prompt disappears.
+
 ## Controls
 
 | Key | Action |

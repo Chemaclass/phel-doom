@@ -1,5 +1,6 @@
 (ns phel-doom-tests.commands.play-test
   (:require phel.test :refer [deftest is])
+  (:require phel-doom.io.savegame :as savegame)
   (:require phel-doom.core.state  :refer [new-player new-world with-enemies])
   (:require phel-doom.core.enemy  :refer [new-enemy])
   (:require phel-doom.core.level  :refer [build-world])
@@ -789,3 +790,51 @@
     (is (= {:music-volume 9 :mouse true} (:settings adopted)))
     (is (= 3 (:settings-cursor adopted)))
     (is (:quick-loaded? adopted))))
+
+(defn- checkpoint-hint [world]
+  (:checkpoint-hint (frame-stats world 60 16.0)))
+
+(deftest test-level-one-checkpoint-guides-move-turn-and-optional-use
+  (rng/seed! 7)
+  (let [world       (with-enemies (build-world 1 10) [])
+        turning     (assoc world :player (new-player 6.5 13.5 0.0))
+        near-secret (assoc world :player (new-player 7.5 13.5 0.0))
+        facing-away (assoc near-secret :player (new-player 7.5 13.5 (/ (- 0 php/M_PI) 2.0)))]
+    (is (= :move (checkpoint-hint world)))
+    (is (= :turn (checkpoint-hint turning)))
+    (is (= :use (checkpoint-hint near-secret)))
+    (is (not= :use (checkpoint-hint facing-away)))))
+
+(deftest test-level-one-checkpoint-secret-pays-once-and-hint-clears
+  (rng/seed! 7)
+  (let [world   (assoc (with-enemies (build-world 1 10) [])
+                       :player (new-player 7.5 13.5 0.0))
+        once    (tick-world world "f" 0.016 (assoc no-edges :action true))
+        twice   (tick-world once "f" 0.016 (assoc no-edges :action true))
+        leaving (assoc twice :player (new-player 7.5 13.5 (/ (- 0 php/M_PI) 2.0)))]
+    (is (= 1 (:secrets-found once)))
+    (is (= 1 (:secrets-found twice)))
+    (is (= (:ammo-boxes once) (:ammo-boxes twice)))
+    (is (= (:armor-shards once) (:armor-shards twice)))
+    (is (= (:soulspheres once) (:soulspheres twice)))
+    (is (= nil (checkpoint-hint leaving)))))
+
+(deftest test-level-one-checkpoint-quick-load-and-retry
+  (rng/seed! 7)
+  (let [world    (build-world 1 10)
+        saved    (savegame/savestring->world (savegame/world->savestring world))
+        restored (adopt-loaded-world world saved)]
+    (is (= nil (checkpoint-hint restored)) "loading a save does not repeat onboarding")
+    (rng/seed! 7)
+    (let [retry (build-world 1 10)]
+      (is (= (:player world) (:player retry)))
+      (is (= :move (checkpoint-hint retry))))))
+
+(deftest test-checkpoint-prompt-expires-but-the-recess-still-opens
+  (let [world (assoc (with-enemies (build-world 1 10) [])
+                     :player (new-player 7.5 13.5 0.0))
+        near  (tick-world world "" 0.016 no-edges)
+        late  (update near :game-time + 6.0)]
+    (is (= :use (checkpoint-hint near)))
+    (is (not= :use (checkpoint-hint late)))
+    (is (= 1 (:secrets-found (tick-world late "f" 0.016 (assoc no-edges :action true)))))))

@@ -2,6 +2,11 @@
   (:require phel.test :refer [deftest is])
   (:require phel.string :as str)
   (:require phel-doom.io.render.buffer :refer [buf-mk])
+  (:require phel-doom.io.render.main :refer [frame->string])
+  (:require phel-doom.core.level :refer [checkpoint-layout])
+  (:require phel-doom.core.map :refer [parse-layout])
+  (:require phel-doom.core.state :refer [new-player new-world rebuild-pgrid])
+  (:require phel-doom-tests.io.render-fixtures :as fixture)
   (:require phel-doom.io.render.paint :refer [paint-crosshair paint-game-info paint-compass paint-hearts-hud paint-hit-vignette paint-intro-splash paint-reload-ready paint-message message-visible? paint-attack-telegraphs
                                               strip-visible-width paint-hint-strip]))
 
@@ -433,6 +438,101 @@
   (let [out (php/strtolower (php/implode "" (paint-hint-strip (buf-mk) {:hint-secs 12.0 :mouse true} 80 24)))]
     (is (str/contains? out "mouse"))
     (is (str/contains? out "space"))))
+
+(defn- checkpoint-hint-str [phase timer width height]
+  (php/implode "" (paint-hint-strip (buf-mk) {:checkpoint-hint phase :hint-secs timer} width height)))
+
+(deftest test-checkpoint-hints-teach-one-step-at-a-time
+  (foreach [[phase text] [[:move "W move forward"]
+                          [:turn "Turn left through the arch"]
+                          [:use "F open marked recess, turn left to proceed"]]]
+    (let [out (checkpoint-hint-str phase 12.0 80 24)]
+      (is (str/contains? out text))
+      (is (not (str/contains? out "SPACE fire")))
+      (when (not= phase :use)
+        (is (not (str/contains? out "F ")))))))
+
+(deftest test-checkpoint-hints-remain-visible-after-normal-hints-expire
+  (foreach [phase [:move :turn :use]]
+    (is (not= "" (checkpoint-hint-str phase 0.0 80 24))))
+  (is (str/contains? (checkpoint-hint-str :use 0.0 80 24) "F open marked recess")))
+
+(deftest test-checkpoint-hints-respect-viewport-limits
+  (foreach [phase [:move :turn :use]]
+    (is (= "" (checkpoint-hint-str phase 0.0 80 11)))
+    (foreach [width [12 20 80]]
+      (let [out   (checkpoint-hint-str phase 0.0 width 24)
+            plain (php/preg_replace "/\\x1b\\[[0-9;]*[A-Za-z]/" "" out)]
+        (is (not= "" out))
+        (is (php/<= (php/mb_strlen plain) width))))))
+
+(deftest test-no-checkpoint-preserves-the-normal-hint-timer
+  (foreach [timer [0.0 12.0]]
+    (is (= (php/implode "" (paint-hint-strip (buf-mk) {:hint-secs timer} 80 24))
+           (checkpoint-hint-str nil timer 80 24)))))
+
+(deftest test-checkpoint-fallback-omits-use-away-from-the-recess
+  (foreach [mouse? [false true]]
+    (let [out (php/implode "" (paint-hint-strip (buf-mk)
+                                                {:checkpoint? true :hint-secs 12.0 :mouse mouse?}
+                                                80 24))]
+      (is (str/contains? out "WASD"))
+      (is (str/contains? out "SPACE fire"))
+      (is (str/contains? out "H help"))
+      (is (not (str/contains? out "F use"))))))
+
+(defn- checkpoint-arch-world []
+  (assoc (new-world (:grid (parse-layout checkpoint-layout))
+                    (new-player 7.5 13.5 (/ (- 0 php/M_PI) 2.0)))
+         :checkpoint? true :hide-weapon? true))
+
+(defn- arch-frame [world px2?]
+  (frame->string world (assoc fixture/stats :px2? px2? :linux-console? true :subpixel false) 80 24))
+
+(defn- arch-cells [frame]
+  (let [cells #php[]]
+    (php/preg_match_all "/\\x1b\\[([0-9]+);([0-9]+)H\\x1b\\[(?:43|47);30m=/" frame cells php/PREG_SET_ORDER)
+    cells))
+
+(deftest test-checkpoint-arch-is-visible-over-the-opening-on-approach
+  (foreach [px2? [false true]]
+    (let [frame (arch-frame (checkpoint-arch-world) px2?)]
+      (is (str/contains? frame "\e[43;30m="))
+      (is (str/contains? frame "\e[47;30m=")))))
+
+(deftest test-checkpoint-lintel-is-continuous-and-stays-inside-the-scene
+  (foreach [px2? [false true]]
+    (let [cells   (arch-cells (arch-frame (checkpoint-arch-world) px2?))
+          columns (php/array_column cells 2)]
+      (is (php/> (php/count columns) 0))
+      (is (= (php/count columns) (php/count (php/array_unique columns))))
+      (is (= (php/count columns)
+             (inc (- (php/intval (php/max columns)) (php/intval (php/min columns))))))
+      (foreach [cell cells]
+        (is (php/>= (php/intval (php/aget cell 1)) 3))
+        (is (php/< (php/intval (php/aget cell 1)) 22))
+        (is (php/>= (php/intval (php/aget cell 2)) 1))
+        (is (php/<= (php/intval (php/aget cell 2)) 80))))))
+
+(deftest test-checkpoint-lintel-yields-to-the-minimap
+  (let [angled (assoc-in (checkpoint-arch-world) [:player :angle] -2.0)]
+    (foreach [px2? [false true]]
+      (let [without-map (arch-frame angled px2?)
+            mapped      (arch-frame (assoc angled :show-map true) px2?)]
+        (is (php/> (php/count (arch-cells without-map)) 0))
+        (is (str/contains? mapped "MAP"))
+        (is (= 0 (php/count (arch-cells mapped))))))))
+
+(deftest test-checkpoint-arch-is-hidden-behind-walls-and-outside-the-approach
+  (let [base    (checkpoint-arch-world)
+        blocked (rebuild-pgrid (assoc-in base [:grid 12 7] 1))
+        turned  (assoc-in base [:player :angle] (/ php/M_PI 2.0))
+        passed  (assoc-in base [:player :y] 10.75)]
+    (foreach [world [(assoc base :checkpoint? false) blocked turned passed]]
+      (foreach [px2? [false true]]
+        (let [frame (arch-frame world px2?)]
+          (is (not (str/contains? frame "\e[43;30m=")))
+          (is (not (str/contains? frame "\e[47;30m="))))))))
 
 (defn- plain-compass [world]
   (php/preg_replace "/\\e\\[[0-9;]*[A-Za-z]/" ""

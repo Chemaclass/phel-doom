@@ -13,6 +13,8 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 - Each level theme has its own wall pattern, from vented steel panels to cracked rock in the final arena.
 
+- Hear a low hum in quiet steel rooms and a dripping sound in moss rooms.
+
 - Watch for two closing passages in level 9. The centre route stays open.
 
 - Open two routes through the final arena when the boss reaches half health.

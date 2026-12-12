@@ -6,7 +6,7 @@ Sound effects use `src/io/sound.phel`; the background soundtrack uses `src/io/mu
 
 `audio-player` probes `PATH` once and memoises the first available player: `afplay`, `paplay`, `aplay` or `play`. The soundtrack uses the same probe.
 
-Each event uses the first available sound:
+Room ambience uses its own generated WAV files. Other events use the first available sound.
 
 1. A baked Freedoom sound, if the event has one.
 2. A macOS system sound from `/System/Library/Sounds/*.aiff` (`macos-sounds`), on macOS only.
@@ -35,7 +35,7 @@ A per-event `php/exec "player file &"` costs a fork+exec on the game thread (~3-
 - reads a line at a time, so it costs nothing between events;
 - backgrounds each player, so a long sound cannot delay the next;
 - guards on `kill -0 <game-pid>`, so a killed game leaves no orphan playing;
-- exits on EOF when teardown (`stop-sfx!`) closes the pipe;
+- stops and reaps its active players when teardown (`stop-sfx!`) closes the pipe;
 - sends its stdout and stderr to `/dev/null`, so a shell error never prints into the game screen.
 
 Write rules:
@@ -58,7 +58,11 @@ Sources:
 - **Pickups and world**: `:item`, `:weapon-up`, `:powerup`, `:door` (also secret reveal), `:switch`.
 - **Locked door**: `:locked` at volume 0.5, on the rising edge only, so holding into the door re-fires at the ~1.5s hint cadence. `physics/try-move` enqueues it inline instead of calling `push-sfx`, which would create a `core/combat` <-> `core/physics` require cycle.
 
-The two maps in `src/io/sound_data.phel` and `src/io/sound.phel` are the full event list.
+## Room ambience
+
+In a quiet room, steel has a short mechanical hum and moss has a falling drip. Both are original 8 kHz mono sounds. The game queues them at 0.18 gain through the effects player. A missing file, unavailable player or unavailable sidecar leaves the room silent.
+
+The first cue is due after ten seconds of play. A new level resets the clock. Each cue waits at least ten seconds after the last one. Playback also checks elapsed real time so loading a save cannot repeat a cue immediately. Pause and help freeze the game clock. An active encounter, the 0.4 second silence after a close approach, a heartbeat or another effect defers the cue. Muting effects or toggling sound off suppresses it. Scheduling never draws from the gameplay random stream.
 
 ## Fire report volume
 

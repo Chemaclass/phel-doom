@@ -74,6 +74,42 @@
    then reused (the bytes are fixed)."
   (atom {}))
 
+(defn ambient-wave [event]
+  (when (contains? #{:hum :drip} event)
+    (let [rate    8000
+          size    (if (= event :hum) 2800 1920)
+          samples (loop [i 0 out ""]
+                    (if (>= i size)
+                      out
+                      (let [t        (/ i rate)
+                            envelope (php/sin (* php/M_PI (/ i size)))
+                            tone     (if (= event :hum)
+                                       (+ (* 0.6 (php/sin (* 2.0 php/M_PI 130.0 t)))
+                                          (* 0.4 (php/sin (* 2.0 php/M_PI 195.0 t))))
+                                       (* (php/exp (* -7.0 t))
+                                          (php/sin (* 2.0 php/M_PI (- 650.0 (* 900.0 t)) t))))
+                            value    (php/intval (php/round (+ 128 (* 20.0 envelope tone))))]
+                        (recur (inc i) (str out (php/chr value))))))]
+      (str "RIFF" (php/pack "V" (+ 36 size)) "WAVEfmt "
+           (php/pack "VvvVVvv" 16 1 1 rate rate 1 8)
+           "data" (php/pack "V" size) samples))))
+
+(defn write-wav! [prefix wav]
+  (php/set_error_handler (fn [& _] true) php/E_WARNING)
+  (try
+    (when-let [path (php/tempnam (php/sys_get_temp_dir) prefix)]
+      (if (php/=== (php/strlen wav) (php/file_put_contents path wav))
+        path
+        (do (php/unlink path) nil)))
+    (finally (php/restore_error_handler))))
+
+(defn ensure-ambient-file! [event]
+  (when (contains? #{:hum :drip} event)
+    (or (get @sfx-files event)
+        (when-let [path (write-wav! "phel-doom-ambient-" (ambient-wave event))]
+          (swap! sfx-files assoc event path)
+          path))))
+
 (defn- ensure-sfx-file!
   "If `event` has a baked Freedoom sound, decode it to a temp WAV (once)
    and return the path; nil when the event has no baked sound. The WAV
@@ -172,10 +208,11 @@
    SIGKILLed game leaves no orphan playing sounds into an empty
    terminal."
   [^int ppid]
-  (str "sh -c 'while kill -0 " ppid " 2>/dev/null; do "
-       "IFS= read -r c || exit 0; "
-       "[ -n \"$c\" ] && eval \"$c\"; "
-       "done' >/dev/null 2>&1"))
+  ;; dash loses the job list in a command substitution. Emit it from the shell that launched the players.
+  (str "sh -c '{ while kill -0 " ppid " 2>/dev/null; do "
+       "IFS= read -r c || break; "
+       "[ -n \"$c\" ] && eval \"$c\" >/dev/null; "
+       "done; jobs -p; wait; } | while read -r p; do kill \"$p\" 2>/dev/null; done' >/dev/null 2>&1"))
 
 (defn- sidecar-alive?
   ;; Is the sidecar still running? Ctrl-C reaches the whole foreground
@@ -224,37 +261,26 @@
   (let [{:keys [proc in]} @sidecar]
     (when in (php/fclose in))
     (when proc (php/proc_close proc))
+    (foreach [event [:hum :drip]]
+      (when-let [path (get @sfx-files event)]
+        (when (php/is_file path) (php/unlink path))
+        (swap! sfx-files dissoc event)))
+    (swap! state dissoc :ambient-last)
     (reset! sidecar {:proc nil :in nil :failed false})
     nil))
 
-(defn- play-file-async!
-  "Hand one sound to the sidecar. Falls back to a direct backgrounded
-   exec only when no sidecar could be started.
-
-   The direct exec is what this used to do for EVERY event: a fork+exec
-   of `sh` on the game thread, measured ~4.4ms locally. The chaingun
-   fires 20 times a second inside an 8.3ms budget, so a kill frame could
-   layer report + kill + wound and blow the frame - and none of it shows
-   in F3's cast/render split, which is why it read as mystery jitter."
-  ([player path]                (play-file-async! player path 1.0))
-  ([bin audio-path ^float vol] (let [cmd (sfx-command bin audio-path vol)
-                                     in  (ensure-sidecar!)]
-                                 (if in
-                                   (let [line    (str cmd "\n")
-                                         written (php/fwrite in line)]
-                                     ;; A non-blocking pipe can take only PART
-                                     ;; of the line, and the next event would
-                                     ;; then be appended to the fragment - one
-                                     ;; spliced, nonsensical command rather
-                                     ;; than one lost sound. Terminate the torn
-                                     ;; line so the fragment fails on its own
-                                     ;; and the next event starts clean.
-                                     (when (and (not (php/=== written false))
-                                                (php/> written 0)
-                                                (php/< written (php/strlen line)))
-                                       (php/fwrite in "\n")))
-                                   (php/exec cmd))
-                                 nil)))
+(defn- play-file-async! [bin audio-path volume fallback?]
+  (let [cmd (sfx-command bin audio-path volume)]
+    (if-let [in (ensure-sidecar!)]
+      (let [line    (str cmd "\n")
+            written (php/fwrite in line)]
+        ;; Terminate a partial line so the next command starts cleanly.
+        (when (and (not (php/=== written false)) (php/> written 0) (php/< written (php/strlen line)))
+          (php/fwrite in "\n"))
+        (php/=== written (php/strlen line)))
+      (when fallback?
+        (php/exec cmd)
+        true))))
 
 (defn- bell! []
   (print "\a")
@@ -310,6 +336,20 @@
   (let [until (or (:mute-until @state) 0.0)]
     (php/> until (php/microtime true))))
 
+(defn dispatch-sfx! [event volume player path play-fn bell-fn & [at]]
+  (let [ambient? (contains? #{:hum :drip} event)
+        now      (or at (php/microtime true))
+        last-at  (:ambient-last @state)]
+    (cond
+      (<= volume 0.0)                                         nil
+      (and ambient? (some? last-at) (< (- now last-at) 10.0)) nil
+      (and player path (php/file_exists path))
+      (when (play-fn player path volume)
+        (when ambient? (swap! state assoc :ambient-last now))
+        true)
+      (or ambient? (= event :heartbeat))                      nil
+      :else                                                   (bell-fn))))
+
 (defn play-sfx!
   "Play the sound effect tagged `event` (:shoot, :hit, :door,
    :heartbeat, :kill). Falls through to the terminal bell when no
@@ -320,26 +360,15 @@
   ([event]                  (play-sfx! event 1.0))
   ([evt ^float volume]      (when (and (not (muted?)) (not (session-muted?)))
                               (ensure-probed!)
-                              (let [s    @state
-                                    p    (:player s)
-                                    ;; Prefer a baked Freedoom weapon sound
-                                    ;; (real DOOM-style report); fall back to
-                                    ;; the per-OS system sound for everything
-                                    ;; else (and on hosts without the baked map).
-                                    path (or (ensure-sfx-file! evt)
-                                             (and (:sounds s) (get (:sounds s) evt)))
-                                    vol  (php/* volume (or (:sfx-scalar s) 1.0))]
-                                (cond
-                                  ;; SFX volume turned to 0 in settings:
-                                  ;; stay fully silent, no bell fallback.
-                                  (php/<= vol 0.0)
-                                  nil
-
-                                  (and p path (php/file_exists path))
-                                  (play-file-async! p path vol)
-
-                                  (= evt :heartbeat)
-                                  nil
-
-                                  :else
-                                  (bell!))))))
+                              (let [s        @state
+                                    p        (:player s)
+                                    ambient? (contains? #{:hum :drip} evt)
+                                    vol      (php/* volume (or (:sfx-scalar s) 1.0))
+                                    path     (when (and p (> vol 0.0))
+                                               (or (and ambient? (ensure-ambient-file! evt))
+                                                   (ensure-sfx-file! evt)
+                                                   (and (:sounds s) (get (:sounds s) evt))))]
+                                (dispatch-sfx! evt vol p path
+                                               (fn [bin file level]
+                                                 (play-file-async! bin file level (not ambient?)))
+                                               bell!)))))

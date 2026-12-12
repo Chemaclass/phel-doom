@@ -1,7 +1,7 @@
 (ns phel-doom.core.state
   (:require phel-doom.core.weapons :refer [initial-weapon-state])
   (:require phel-doom.core.light :refer [build-light-grid])
-  (:require phel-doom.core.map :refer [cell-floor cell-wall switch-on? toggle-switch-cell]))
+  (:require phel-doom.core.map :refer [cell-floor cell-wall escape-gates safe-closure? switch-on? toggle-switch-cell]))
 
 (defn new-player
   "Create a player record with floating-point position and angle in
@@ -157,19 +157,46 @@
         (= side :east)                       "Opening east shutter"
         :else                                "Opening west shutter"))))
 
-(def- shutter-pickup-keys
+(def- pickup-keys
   [:keycards :ammo-boxes :armor-shards :hearts :armors :berserks :invulns
    :soulspheres :backpacks :weapon-pickups])
 
-(defn- in-shutter-cell? [entity x y]
+(defn- in-cell? [entity x y]
   (and (map? entity) (number? (:x entity)) (number? (:y entity))
        (= x (php/intval (:x entity))) (= y (php/intval (:y entity)))))
 
-(defn- shutter-occupied? [world x y]
-  (or (in-shutter-cell? (:player world) x y)
-      (some (fn [e] (and (:alive e) (in-shutter-cell? e x y))) (:enemies world))
-      (some (fn [item-key] (some (fn [item] (in-shutter-cell? item x y)) (get world item-key)))
-            shutter-pickup-keys)))
+(defn- occupied? [world x y]
+  (or (in-cell? (:player world) x y)
+      (some (fn [e] (and (:alive e) (in-cell? e x y))) (:enemies world))
+      (some (fn [item-key] (some (fn [item] (in-cell? item x y)) (get world item-key)))
+            pickup-keys)))
+
+(def escape-warning-seconds 2.5)
+
+(defn escape-cue [world]
+  (case (get-in world [:escape :stage])
+    0 "Pass the posts to start the collapse"
+    1 "West passage closing | Centre stays open"
+    2 "East passage closing | Centre stays open"
+    nil))
+
+(defn tick-escape [world dt]
+  (let [{:keys [stage remaining]} (:escape world)
+        player                    (:player world)]
+    (cond
+      (or (nil? stage) (= stage 3) (:paused world) (:help? world)) world
+      (= stage 0)                                                  (if (and (<= 26 (:x player)) (< (:x player) 29) (<= 20 (:y player)) (< (:y player) 21))
+                                                                     (assoc world :escape {:stage 1 :remaining escape-warning-seconds})
+                                                                     world)
+      (> (- remaining dt) 0.000000001)                             (assoc-in world [:escape :remaining] (- remaining dt))
+      :else
+      (let [[x y] (get escape-gates (dec stage))]
+        (if (or (>= (:y player) y) (occupied? world x y))
+          (assoc-in world [:escape :remaining] 0.0)
+          (let [grid (assoc-in (:grid world) [y x] cell-wall)]
+            (if (safe-closure? grid player)
+              (rebuild-pgrid (assoc world :grid grid :escape {:stage (inc stage) :remaining (if (= stage 1) escape-warning-seconds 0.0)}))
+              (assoc-in world [:escape :remaining] 0.5))))))))
 
 (defn tick-shutters [world dt]
   (let [shutters (:shutters world)]
@@ -184,7 +211,7 @@
             (let [[x y desired] (first pending)
                   existing      (get-in (:grid w) [y x])
                   blocked?      (or (not (or (= existing cell-floor) (= existing cell-wall)))
-                                    (and (= desired cell-wall) (shutter-occupied? w x y)))]
+                                    (and (= desired cell-wall) (occupied? w x y)))]
               (if blocked?
                 (-> w (assoc-in [:shutters :blocked?] true) (assoc-in [:shutters :elapsed] shutter-step-seconds))
                 (let [updated (-> w

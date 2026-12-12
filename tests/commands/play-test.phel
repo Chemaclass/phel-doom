@@ -1,7 +1,7 @@
 (ns phel-doom-tests.commands.play-test
   (:require phel.test :refer [deftest is])
   (:require phel-doom.io.savegame :as savegame)
-  (:require phel-doom.core.state  :refer [new-player new-world with-enemies tick-shutters])
+  (:require phel-doom.core.state  :refer [new-player new-world with-enemies tick-shutters tick-escape])
   (:require phel-doom.core.combat :refer [hit-player-at])
   (:require phel-doom.core.enemy  :refer [new-enemy])
   (:require phel-doom.core.level  :refer [build-world num-levels secret-trophies])
@@ -1108,3 +1108,79 @@
         (is (= (nil? (:door-lock world)) (passable? grid (:held-keys opened) x y)))
         (when-let [lock (:door-lock world)]
           (is (passable? grid #{lock} x y)))))))
+
+(defn- escape-world []
+  (rng/seed! 10)
+  (with-enemies (build-world 9 10) []))
+
+(deftest test-level-nine-threshold-starts-first-warning
+  (let [world   (assoc (escape-world) :player (new-player 27.5 20.5 (/ (- 0 php/M_PI) 2.0)))
+        entered (tick-world world "" 0.0 no-edges)]
+    (is (= 0 (get-in world [:escape :stage])))
+    (is (= 1 (get-in entered [:escape :stage])))
+    (is (= 2.5 (get-in entered [:escape :remaining])))))
+
+(defn- enter-escape [world]
+  (tick-world (assoc world :player (new-player 27.5 20.5 (/ (- 0 php/M_PI) 2.0))) "" 0.0 no-edges))
+
+(deftest test-level-nine-warns-before-each-closure
+  (let [started     (enter-escape (escape-world))
+        almost      (tick-escape started 2.4)
+        west        (tick-escape almost 0.1)
+        almost-east (tick-escape west 2.4)
+        east        (tick-escape almost-east 0.1)]
+    (is (= 0 (get-in (:grid almost) [22 20])))
+    (is (= 1 (get-in (:grid west) [22 20])))
+    (is (= 1 (php/aget (php/aget (:pgrid west) 22) 20)))
+    (is (= 2 (get-in west [:escape :stage])))
+    (is (= 0 (get-in (:grid almost-east) [22 34])))
+    (is (= 1 (get-in (:grid east) [22 34])))
+    (is (= 3 (get-in east [:escape :stage])))
+    (is (= 1 (php/preg_match "/west/i" (or (:msg-text (frame-stats started 60 16.0)) ""))))
+    (is (= 1 (php/preg_match "/east/i" (or (:msg-text (frame-stats west 60 16.0)) ""))))))
+
+(deftest test-level-nine-escape-freezes-while-paused
+  (let [started (enter-escape (escape-world))
+        paused  (tick-world (assoc started :paused true) "" 4.0 no-edges)]
+    (is (= (:escape started) (:escape paused)))
+    (is (= (:grid started) (:grid paused)))))
+
+(deftest test-level-nine-escape-waits-for-backtracking-player
+  (let [started (enter-escape (escape-world))
+        back    (assoc started :player (new-player 27.5 22.5 0.0))
+        waiting (tick-escape back 3.0)
+        clear   (assoc waiting :player (new-player 27.5 20.5 0.0))
+        resumed (tick-escape clear 0.1)]
+    (is (= 1 (get-in waiting [:escape :stage])))
+    (is (= 0 (get-in (:grid waiting) [22 20])))
+    (is (= 2 (get-in resumed [:escape :stage])))
+    (is (= 1 (get-in (:grid resumed) [22 20])))))
+
+(deftest test-level-nine-escape-waits-for-occupied-closure
+  (let [started (enter-escape (escape-world))
+        blocked (assoc started :enemies [(assoc (new-enemy 20.5 22.5) :alive true)])
+        waiting (tick-escape blocked 3.0)
+        clear   (assoc waiting :enemies [])
+        resumed (tick-escape clear 0.1)]
+    (is (= 1 (get-in waiting [:escape :stage])))
+    (is (= 0 (get-in (:grid waiting) [22 20])))
+    (is (= 2 (get-in resumed [:escape :stage])))
+    (is (= 1 (get-in (:grid resumed) [22 20])))))
+
+(deftest test-level-nine-escape-defers-an-unsafe-proposed-grid
+  (let [started (enter-escape (escape-world))
+        trapped (reduce (fn [world [x y]] (assoc-in world [:grid y x] 1))
+                        started [[26 20] [28 20] [27 19] [27 21]])
+        waiting (tick-escape trapped 3.0)]
+    (is (= 1 (get-in waiting [:escape :stage])))
+    (is (= 0 (get-in (:grid waiting) [22 20])))))
+
+(deftest test-escape-keeps-pickup-feedback
+  (let [world (assoc (escape-world) :msg-text "Ammo" :msg-secs 1.0)]
+    (is (= "Ammo" (:msg-text (frame-stats world 60 16.0))))
+    (is (= "West passage closing | Centre stays open | Ammo"
+           (:msg-text (frame-stats (assoc-in world [:escape :stage] 1) 60 16.0))))))
+
+(deftest test-escape-only-starts-between-the-posts
+  (let [world (assoc (escape-world) :player (new-player 1.5 20.5 0.0))]
+    (is (= 0 (get-in (tick-escape world 0.1) [:escape :stage])))))

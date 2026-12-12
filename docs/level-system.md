@@ -14,7 +14,7 @@
 | 6 | spectres | labyrinth 42x26 | - | 6 spectres, 3 imps, 1 caco | 1.7 | - | moss | incinerator |
 | 7 | revenants | ruins 42x26 | yellow | 5 revenants, 2 demons, 1 baron | 1.8 | - | rust | BFG |
 | 8 | archvile court | cathedral 50x30 | - | 2 archviles, 3 cacos, 3 mancubi | 1.9 | - | clay | - |
-| 9 | the brood | procgen 54x32 | - | 6 pinkies, 4 barons, 2 mancubi | 2.0 | 78 | rust | - |
+| 9 | the brood | escape hall, procgen 54x32 | - | 6 pinkies, 4 barons, 2 mancubi | 2.0 | 78 | rust | - |
 | 10 | the final | hand-authored arena | boss | 1 cyber (50 HP), 2 imps (max 1 alive) | 1.6 | - | hell | - |
 
 - **Checkpoint** (L1) keeps the entrance clear and scatters obstacles in the yard.
@@ -60,6 +60,8 @@ The player faces north from `[22.5 20.5]`. The blue gate occupies one of three w
 Either wing leads to the blue key in the north court at `[22.5 6.5]`. Press F at the switch at `[24 12]` to open a passage beside the gate. The secret at `[12 19]` holds a reward. Both are optional. The gate always needs the key.
 
 ### Secrets
+
+Level 9 starts facing north. Crossing the posts starts two 2.5 second warnings. The west passage closes first, then the east. Backtracking or blocking a passage delays it. The centre aisle leads to one of three north exits.
 
 Levels 1 through 7 each have one secret. The cathedral has a mirrored pair and the final arena has two. Level 9 generates one or two, depending on its walls. Every exit and key is reachable without revealing a secret.
 

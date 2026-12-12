@@ -1,6 +1,6 @@
 (ns phel-doom-tests.core.level-test
   (:require phel.test :refer [deftest is])
-  (:require phel-doom.core.state :refer [new-world new-player start-shutters tick-shutters])
+  (:require phel-doom.core.state :refer [new-world new-player with-enemies start-shutters tick-shutters tick-escape])
   (:require phel-doom.core.level :as level)
   (:require phel-doom.core.level :refer [ammo-box-count armor-shard-count config-for heart-count num-levels build-world opening-angle place-secret-reward secret-trophies])
   (:require phel-doom.core.map :refer [door? cell-floor cell-wall cell-secret cell-door cell-door-blue cell-door-boss find-door-cell passable? toggle-switch])
@@ -1021,3 +1021,45 @@
             (str "key reachable on level " lv " seed " seed))
         (is (= 1 (count doors)))
         (is (true? (get (first doors) 2)))))))
+
+(deftest test-level-nine-escape-route-and-secrets-stay-reachable-after-closures
+  (let [spots (php/array)]
+    (foreach [seed (range 1 21)]
+      (rng/seed! seed)
+      (let [world   (assoc (with-enemies (build-world 9 10) [])
+                           :player (new-player 27.5 20.5 (/ (- 0 php/M_PI) 2.0))
+                           :keycards [] :ammo-boxes [] :armor-shards [] :hearts [] :armors []
+                           :berserks [] :invulns [] :soulspheres [] :backpacks [] :weapon-pickups [])
+            started (tick-escape world 0.0)
+            west    (tick-escape started 2.5)
+            east    (tick-escape west 2.5)
+            doors   (exit-doors (:grid east) 27 20)
+            door    (first doors)]
+        (is (= 0 (get-in (:grid world) [22 20])))
+        (is (= 0 (get-in (:grid world) [22 34])))
+        (is (= 1 (get-in (:grid west) [22 20])))
+        (is (= 1 (get-in (:grid east) [22 34])))
+        (foreach [stage [world west east]]
+          (let [grid (:grid stage)
+                seen (floor-distances grid 27 20)]
+            (foreach [y (range 1 31)]
+              (foreach [x [26 27 28]] (is (= 0 (get-in grid [y x])))))
+            (is (true? (get (first (exit-doors grid 27 20)) 2)))
+            (foreach [y (range 1 31)]
+              (foreach [x (range 1 53)]
+                (when (= 6 (get-in grid [y x]))
+                  (is (some (fn [[dx dy]] (some? (php/aget seen (str (+ x dx) "," (+ y dy)))))
+                            [[1 0] [-1 0] [0 1] [0 -1]])))))))
+        (is (= 1 (count doors)))
+        (is (contains? #{[26 0] [27 0] [28 0]} [(get door 0) (get door 1)]))
+        (php/array_push spots (str (get door 0)))))
+    (is (> (php/count (php/array_unique spots)) 1))))
+
+(deftest test-level-nine-same-seed-retry-restores-the-room
+  (rng/seed! 10)
+  (let [first-world (build-world 9 10)]
+    (rng/seed! 10)
+    (let [retry (build-world 9 10)]
+      (is (= (:grid first-world) (:grid retry)))
+      (is (= (:escape first-world) (:escape retry)))
+      (is (= 0 (get-in retry [:escape :stage]))))))

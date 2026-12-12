@@ -401,33 +401,19 @@
         (recur (php/+ i 1))))
     seen))
 
-(defn place-exit
-  "Drop exactly ONE exit door (`cell-door`) at a RANDOM wall cell reachable
-   from `spawn`, so every level/run gets a different exit the player has to
-   find. Floods the floor reachable from spawn, then turns a random wall
-   touching that floor into a door - ANY wall, an interior pillar or a border
-   edge, so the way out can be anywhere the player can reach (it is never
-   pinned to the screen sides). Seeded via `rng` (same seed -> same door).
-   Called once per level build - not a hot path, so a plain flood + scan is
-   fine. Layouts + procgen supply only geometry; this owns the sole exit on
-   every level."
-  [grid [sx sy]]
+(defn- reachable-exits [grid [sx sy] candidates]
   (let [h    (count grid)
         w    (count (first grid))
         g    (grid->php grid)
         seen (flood-reachable grid (php/intval sx) (php/intval sy))]
-    ;; Any wall touching the reachable floor is a candidate - border edge or
-    ;; interior pillar alike - so the exit can land anywhere accessible.
-    ;; The bounds test is what makes the flat key safe: without it (-1, y)
-    ;; would read the last cell of the row above and report a phantom
-    ;; neighbour. Scan order is unchanged, so the candidate list - and the
-    ;; rng draw that picks from it - is byte-identical to the string-keyed
-    ;; version.
-    (let [reached? (fn [x y]
-                     (if (and (php/>= x 0) (php/< x w) (php/>= y 0) (php/< y h))
-                       (php/=== true (php/aget seen (php/+ (php/* y w) x)))
-                       false))
-          cands    (php/array)]
+    ;; Check bounds before flattening so (-1, y) cannot wrap to the previous row.
+    (let [reached?  (fn [x y]
+                      (if (and (php/>= x 0) (php/< x w) (php/>= y 0) (php/< y h))
+                        (php/=== true (php/aget seen (php/+ (php/* y w) x)))
+                        false))
+          allowed   (when (seq candidates) (set candidates))
+          preferred (php/array)
+          cands     (php/array)]
       (loop [y 0]
         (when (php/< y h)
           (loop [x 0]
@@ -435,14 +421,24 @@
               (when (and (php/=== cell-wall (php/aget g (php/+ (php/* y w) x)))
                          (or (reached? (php/+ x 1) y) (reached? (php/- x 1) y)
                              (reached? x (php/+ y 1)) (reached? x (php/- y 1))))
-                (php/array_push cands (php/array x y)))
+                (php/array_push cands (php/array x y))
+                (when (and allowed (contains? allowed [x y]))
+                  (php/array_push preferred (php/array x y))))
               (recur (php/+ x 1))))
           (recur (php/+ y 1))))
-      (let [n (php/count cands)]
-        (if (php/=== 0 n)
-          grid
-          (let [pick (php/aget cands (rng/int! n))]
-            (assoc-in grid [(php/aget pick 1) (php/aget pick 0)] cell-door)))))))
+      (if (php/> (php/count preferred) 0) preferred cands))))
+
+(defn place-exit
+  "Choose one wall touching floor reachable from spawn. Prefer the supplied
+   [x y] cells when any qualify. Otherwise use all reachable walls."
+  ([grid spawn] (place-exit grid spawn nil))
+  ([grid spawn candidates]
+   (let [walls (reachable-exits grid spawn candidates)
+         n     (php/count walls)]
+     (if (php/=== 0 n)
+       grid
+       (let [pick (php/aget walls (rng/int! n))]
+         (assoc-in grid [(php/aget pick 1) (php/aget pick 0)] cell-door))))))
 
 (defn- border-row [w]
   (mapv (fn [_] cell-wall) (range 0 w)))

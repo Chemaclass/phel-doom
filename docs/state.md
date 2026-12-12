@@ -193,3 +193,7 @@ Also decayed there: `:streak-secs`, `:fire-cooldown`, `:reload-cooldown`, `:empt
 ### `:game-time`: the pause-aware clock
 
 `advance-game-time` adds `dt` on every unpaused frame. Render uses this clock for blinks and pulses (door, behind warning, jam, pickup throb, enemy face cycle and screen shake), so `P` freezes these animations and resume continues from the same instant.
+
+## Escape sequence
+
+Level 9 stores the stage and remaining warning time in `:escape`. Stage 0 waits for the posts, stages 1 and 2 warn about the west and east passages, and stage 3 ends the sequence. Each closure checks that all floors remain connected and every secret and exit still touches floor. Pausing freezes the timer.

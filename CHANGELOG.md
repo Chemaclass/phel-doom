@@ -11,6 +11,8 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Added
 
+- Watch for two closing passages in level 9. The centre route stays open.
+
 - Find an optional stash in every campaign level. Look for a shift in the wall pattern and press `F`.
 - Enable Room light to highlight the west pillar and switches in the final arena.
 - Explore three ruined chambers on level 7 and bring the yellow key back through either west passage.

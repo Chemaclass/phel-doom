@@ -1,7 +1,7 @@
 (ns phel-doom.commands.play
   (:require phel.cli :as cli)
   (:require phel.string :as str)
-  (:require phel-doom.core.state :refer [activate-relay advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
+  (:require phel-doom.core.state :refer [activate-relay advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle escape-cue tick-escape shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? switch-on? toggle-switch])
   (:require phel-doom.glue.controls :refer [continue-pressed? daily-pressed? milestones-pressed? milestone-action wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
@@ -526,32 +526,32 @@
       ;; but the lint pass doesn't macro-expand it (arity-mismatch
       ;; false positives), so stick with sequential let bindings.
       :else
-      (let [w1   (refresh-from-keys w0 pressed)
+      (let [w1    (refresh-from-keys w0 pressed)
             ;; Weapon swap (1-7) routes through weapons/switch-weapon
             ;; — no-op when the player is mid-reload so the lockout
             ;; can't be skipped.
-            w1a  (cond
-                   (:select-weapon1 edges) (switch-weapon w1 (get weapon-order 0))
-                   (:select-weapon2 edges) (switch-weapon w1 (get weapon-order 1))
-                   (:select-weapon3 edges) (switch-weapon w1 (get weapon-order 2))
-                   (:select-weapon4 edges) (switch-weapon w1 (get weapon-order 3))
-                   (:select-weapon5 edges) (switch-weapon w1 (get weapon-order 4))
-                   (:select-weapon6 edges) (switch-weapon w1 (get weapon-order 5))
-                   (:select-weapon7 edges) (switch-weapon w1 (get weapon-order 6))
+            w1a   (cond
+                    (:select-weapon1 edges) (switch-weapon w1 (get weapon-order 0))
+                    (:select-weapon2 edges) (switch-weapon w1 (get weapon-order 1))
+                    (:select-weapon3 edges) (switch-weapon w1 (get weapon-order 2))
+                    (:select-weapon4 edges) (switch-weapon w1 (get weapon-order 3))
+                    (:select-weapon5 edges) (switch-weapon w1 (get weapon-order 4))
+                    (:select-weapon6 edges) (switch-weapon w1 (get weapon-order 5))
+                    (:select-weapon7 edges) (switch-weapon w1 (get weapon-order 6))
                    ;; Wheel / bracket step (#464), after the slot keys so
                    ;; an explicit number always wins.
-                   (:next-weapon edges)    (cycle-weapon w1 1)
-                   (:prev-weapon edges)    (cycle-weapon w1 -1)
-                   :else                   w1)
+                    (:next-weapon edges)    (cycle-weapon w1 1)
+                    (:prev-weapon edges)    (cycle-weapon w1 -1)
+                    :else                   w1)
             ;; Name the weapon on the message line when the swap actually
             ;; took (#456), so a slot press never needs a glance at the
             ;; top-left HUD. A refused swap - unowned slot, mid-reload -
             ;; returns the same weapon and says nothing.
-            w1am (if (= (:weapon w1a) (:weapon w1))
-                   w1a
-                   (push-msg w1a (str (php/strtoupper (name (:weapon w1a)))
-                                      " " (or (:mag w1a) 0)
-                                      "/" (or (:ammo-reserve w1a) 0))))
+            w1am  (if (= (:weapon w1a) (:weapon w1))
+                    w1a
+                    (push-msg w1a (str (php/strtoupper (name (:weapon w1a)))
+                                       " " (or (:mag w1a) 0)
+                                       "/" (or (:ammo-reserve w1a) 0))))
             ;; tick-stamina runs BEFORE apply-physics so that, on the
             ;; frame the player's pool empties, the `:sprint-blocked?`
             ;; latch fires before physics samples it — apply-physics
@@ -562,69 +562,70 @@
             ;; First-run hints (#467) retire as soon as the player has
             ;; shown they can move, turn and shoot. `:moves` carries the
             ;; live hold counters, so this reads what they just did.
-            held (:moves w1am)
-            w1ah (note-hint-progress
-                  w1am
-                  (php/> (php/+ (php/+ (or (:fwd held) 0.0)
-                                       (or (:back held) 0.0))
-                                (php/+ (or (:strafe-left held) 0.0)
-                                       (or (:strafe-right held) 0.0)))
-                         0.0)
-                  (php/> (php/+ (or (:turn-left held) 0.0)
-                                (or (:turn-right held) 0.0))
-                         0.0)
-                  (boolean (:fire edges)))
-            w1b  (try-reveal-secret w1ah (:action edges))
-            hall (if (:shutters w1b) (tick-shutters w1b dt) w1b)
-            w1b2 (try-toggle-switch hall (:action edges))
+            held  (:moves w1am)
+            w1ah  (note-hint-progress
+                   w1am
+                   (php/> (php/+ (php/+ (or (:fwd held) 0.0)
+                                        (or (:back held) 0.0))
+                                 (php/+ (or (:strafe-left held) 0.0)
+                                        (or (:strafe-right held) 0.0)))
+                          0.0)
+                   (php/> (php/+ (or (:turn-left held) 0.0)
+                                 (or (:turn-right held) 0.0))
+                          0.0)
+                   (boolean (:fire edges)))
+            w1b   (try-reveal-secret w1ah (:action edges))
+            hall  (if (:shutters w1b) (tick-shutters w1b dt) w1b)
+            w1b2  (try-toggle-switch hall (:action edges))
             ;; Fog-of-war mark: stamp every cell within visit-radius +
             ;; LOS of the player onto :visited so the minimap reveals
             ;; the layout as the player explores. Skipped while paused
             ;; so a paused frame doesn't drift the visible footprint
             ;; from where the player actually is.
-            w1c  (mark-visible-cells w1b2)
-            w2   (apply-physics (tick-stamina w1c dt) dt)
+            w1c   (mark-visible-cells w1b2)
+            moved (apply-physics (tick-stamina w1c dt) dt)
+            w2    (if (:escape moved) (tick-escape moved dt) moved)
             ;; Step-on pickups, in one pass that resolves the player's
             ;; cell once (order + semantics live in core/pickups).
-            w4g  (tick-pickups
-                  (if (:checkpoint? w2)
-                    (note-checkpoint-progress w2 (and (nil? (:recess-until w2)) (facing-recess? w2)))
-                    w2))
-            w5   (tick-enemies  w4g dt)
+            w4g   (tick-pickups
+                   (if (:checkpoint? w2)
+                     (note-checkpoint-progress w2 (and (nil? (:recess-until w2)) (facing-recess? w2)))
+                     w2))
+            w5    (tick-enemies  w4g dt)
             ;; Casters that released this frame have :fire-now set;
             ;; spawn + march their bolts and resolve player impacts
             ;; before damage-step so a bolt hit and a contact hit can't
             ;; both land in one frame (the bolt's i-frames gate the
             ;; touch test).
-            wp   (tick-tracers (tick-projectiles w5 dt) dt)
+            wp    (tick-tracers (tick-projectiles w5 dt) dt)
             ;; Queue the reload sfx only when a reload actually starts
             ;; (reloading? holds on the pre-reload world), routed through
             ;; the :sfx queue so this stays a pure transform like every
             ;; other tick step. The game loop drains + gates on :sound-on.
-            w5b  (if (:reload edges)
-                   (if (reloading? wp)
-                     (push-sfx (reload wp) :reload 0.3)
-                     (reload wp))
-                   wp)
-            w5c  (tick-armory w5b)
-            w6   (tick-shooting w5c (:fire edges) (:fire-held edges))
-            w7   (damage-step   w6 dt)
+            w5b   (if (:reload edges)
+                    (if (reloading? wp)
+                      (push-sfx (reload wp) :reload 0.3)
+                      (reload wp))
+                    wp)
+            w5c   (tick-armory w5b)
+            w6    (tick-shooting w5c (:fire edges) (:fire-held edges))
+            w7    (damage-step   w6 dt)
             ;; READY flash: damage-step's decay-timers is the sole site
             ;; that ticks :reload-cooldown. If it crossed from >0 to <=0
             ;; this frame the reload just finished and the gun is hot
             ;; again, so stamp the one-shot ' READY! ' HUD cue.
-            w7b  (if (and (php/> (or (:reload-cooldown w6) 0.0) 0.0)
-                          (php/<= (or (:reload-cooldown w7) 0.0) 0.0))
-                   (assoc w7 :reload-ready-secs reload-ready-flash-seconds)
-                   w7)
-            w8   (tick-heartbeat w7b dt)
-            w10  (tick-scare    w8 dt)
-            w11  (tick-blood-drops w10 dt)
-            w13  (decay-soul-overcap w11 dt)
+            w7b   (if (and (php/> (or (:reload-cooldown w6) 0.0) 0.0)
+                           (php/<= (or (:reload-cooldown w7) 0.0) 0.0))
+                    (assoc w7 :reload-ready-secs reload-ready-flash-seconds)
+                    w7)
+            w8    (tick-heartbeat w7b dt)
+            w10   (tick-scare    w8 dt)
+            w11   (tick-blood-drops w10 dt)
+            w13   (decay-soul-overcap w11 dt)
             ;; Decay the F5/F9 save/load HUD cue (set in game-loop after
             ;; the tick).
-            w13b (decay-hud-timer w13 :save-flash-secs dt)
-            w13c (decay-hud-timer w13b :reload-ready-secs dt)]
+            w13b  (decay-hud-timer w13 :save-flash-secs dt)
+            w13c  (decay-hud-timer w13b :reload-ready-secs dt)]
         (advance-game-time w13c dt)))))
 
 ;; =====================================================================
@@ -642,19 +643,19 @@
    nothing, which is how :truecolor and :quad shipped inert."
   [^map world fps frame-ms]
   (let [spec      (weapon-spec world)
-        cue       (when-let [shutters (:shutters world)]
-                    (let [message? (> (or (:msg-secs world) 0.0) 0.0)
-                          movement (shutter-cue world)
-                          [x y]    (cell-ahead world)]
-                      (cond
-                        movement (if message? (str movement " | " (:msg-text world)) movement)
-                        message? nil
-                        (= (:at shutters) [x y])
-                        (if (= :west (:side shutters)) "F: open east shutter" "F: open west shutter")
-                        (and (contains? supply-relays [x y]) (switch? (:grid world) x y)
-                             (not (switch-on? (:grid world) x y)))
-                        "F: restore both relays to open the supply alcove"
-                        :else nil)))
+        cue       (if (:escape world) (escape-cue world) (when-let [shutters (:shutters world)]
+                                                           (let [message? (> (or (:msg-secs world) 0.0) 0.0)
+                                                                 movement (shutter-cue world)
+                                                                 [x y]    (cell-ahead world)]
+                                                             (cond
+                                                               movement (if message? (str movement " | " (:msg-text world)) movement)
+                                                               message? nil
+                                                               (= (:at shutters) [x y])
+                                                               (if (= :west (:side shutters)) "F: open east shutter" "F: open west shutter")
+                                                               (and (contains? supply-relays [x y]) (switch? (:grid world) x y)
+                                                                    (not (switch-on? (:grid world) x y)))
+                                                               "F: restore both relays to open the supply alcove"
+                                                               :else nil))))
         term      (terminal-type)
         subpixel? (not (php/=== false (:subpixel (:settings world))))]
     {:fps         fps

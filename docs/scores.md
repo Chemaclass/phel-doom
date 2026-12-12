@@ -29,6 +29,18 @@ A missing or malformed file starts with no records. Games sharing the score file
 
 Each eligible door crossing compares the active level clock with the previous best before saving. `level-times` stores integer milliseconds by difficulty and completed level. Zero is a valid time. Missing entries mean there is no previous clear. The comparison uses the same eligibility rules as campaign records and remains visible on the final victory screen.
 
+## Campaign milestones
+
+Press `M` on the title screen to check all three rules and your progress. Eligible campaigns share one list across difficulties. Practice, daily challenges, assists, loaded saves and replays cannot earn milestones.
+
+| Milestone | Rule |
+|---|---|
+| First Secret | Find a secret. It still counts if you die on that level. |
+| Untouched | Clear a level without losing health. Armour can absorb a hit. Healing does not undo a loss. |
+| Victory | Complete a campaign. |
+
+The score file stores the identifiers `first-secret`, `untouched` and `victory` in `milestones`. Each appears as a new award only when first saved at a level clear, death or victory.
+
 ## Daily records
 
 `daily-results` stores a local best for each game version and UTC date. The record keeps the deepest level reached. A victory beats an incomplete attempt at level 10. Between victories the smaller `victory-ms` wins, using the sum of active level times. A daily never updates campaign records or level times.

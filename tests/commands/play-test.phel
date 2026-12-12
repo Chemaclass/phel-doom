@@ -2,13 +2,14 @@
   (:require phel.test :refer [deftest is])
   (:require phel-doom.io.savegame :as savegame)
   (:require phel-doom.core.state  :refer [new-player new-world with-enemies])
+  (:require phel-doom.core.combat :refer [hit-player-at])
   (:require phel-doom.core.enemy  :refer [new-enemy])
   (:require phel-doom.core.level  :refer [build-world])
   (:require phel-doom.core.map :refer [cell-floor find-door-cell passable?])
   (:require phel-doom.core.rng    :as rng)
   (:require phel-doom.commands.play  :refer [tick-world frame-stats resumed-pause? step-pause-menu
                                              apply-mouse-look clamp-frame-ms adopt-loaded-world
-                                             start-run-stats merge-run-stats record-difficulty daily-entry daily-conflict door-result
+                                             start-run-stats merge-run-stats record-difficulty milestone-events daily-entry daily-conflict door-result
                                              poll-size? resize-poll-frames restart-show-map?
                                              rearm-mouse? rearm-mouse-frames retry-loadout
                                              quit-confirmed? arm-quit-menu sample-size? menu-redraw? game-frame-redraw?])
@@ -876,3 +877,27 @@
   (is (nil? (daily-conflict {:difficulty "" :record "" :level "" :demo ""})))
   (foreach [key [:level :difficulty :seed :demo :record :armory :god :full-map]]
     (is (= (str "--" (name key)) (daily-conflict {key true})))))
+
+(deftest test-campaign-milestones-at-a-boundary
+  (let [stats (assoc (start-run-stats 1) :dmg 7)
+        opts  {:difficulty :normal}
+        death {:game-over true :secrets-found 1 :damage-taken 2}
+        win   {:victory true :cleared-level 10 :damage-taken 0 :secrets-found 1}]
+    (is (= [:first-secret] (milestone-events stats opts death)))
+    (doseq [flag [:quit :restart]]
+      (is (= [:first-secret] (milestone-events stats opts {flag true :secrets-found 1 :damage-taken 0}))))
+    (is (= [] (milestone-events stats opts (assoc death :damage-taken 0 :secrets-found 0))))
+    (is (= [:first-secret :untouched :victory] (milestone-events stats opts win)))
+    (is (= [] (milestone-events stats opts (assoc win :quick-loaded? true))))
+    (is (= [] (milestone-events (start-run-stats 3) opts win)))
+    (foreach [flag [:god? :armory? :full-map? :daily :demo-phase :replay?]]
+      (is (= [] (milestone-events stats (assoc opts flag true) win))))))
+
+(deftest test-untouched-counts-lost-health-even-after-healing
+  (let [base      (assoc (build-world 1 5) :armor 0)
+        hurt      (assoc (hit-player-at base 4.0 13.5) :lives 5)
+        protected (hit-player-at (assoc base :armor 1) 4.0 13.5)
+        events    (fn [world]
+                    (milestone-events (start-run-stats 1) {:difficulty :normal} (door-result world 0.0 2.0)))]
+    (is (= [:untouched] (events protected)))
+    (is (= [] (events hurt)))))

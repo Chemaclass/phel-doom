@@ -63,6 +63,18 @@
 (defn utc-date [& [timestamp]]
   (if (nil? timestamp) (php/gmdate "Y-m-d") (php/gmdate "Y-m-d" timestamp)))
 
+(def- milestone-ids #{:first-secret :untouched :victory})
+
+(defn- read-milestones [data]
+  (if (and (php/is_array data) (php/array_is_list data))
+    (reduce (fn [awards value]
+              (if (and (php/is_string value) (contains? milestone-ids (keyword value))
+                       (not (contains? (set awards) (keyword value))))
+                (conj awards (keyword value))
+                awards))
+            [] data)
+    []))
+
 (defn load-scores
   "Read campaign bests by difficulty. Old flat files have no known difficulty."
   []
@@ -76,8 +88,10 @@
                         :legacy (read-bests (php/aget data "legacy"))}
             times      (read-level-times (php/aget data "level-times"))
             daily      (read-daily-results (php/aget data "daily-results"))
-            with-times (if (empty? times) book (assoc book :level-times times))]
-        (if (empty? daily) with-times (assoc with-times :daily-results daily)))
+            milestones (read-milestones (php/aget data "milestones"))
+            with-times (if (empty? times) book (assoc book :level-times times))
+            with-daily (if (empty? daily) with-times (assoc with-times :daily-results daily))]
+        (if (empty? milestones) with-daily (assoc with-daily :milestones milestones)))
       (some (fn [field] (php/array_key_exists (name field) data)) (keys empty-scores))
       (assoc empty-book :legacy (read-bests data))
       :else                                                                            empty-book)))
@@ -92,7 +106,8 @@
 (defn- write-scores! [book]
   (let [path     (scores-path)
         tmp      (php/tempnam (php/dirname path) ".phel-doom-scores-")
-        json     (php/json_encode (phel->php book))
+        encoded  (if (:milestones book) (assoc book :milestones (mapv name (:milestones book))) book)
+        json     (php/json_encode (phel->php encoded))
         written? (and tmp json
                       (php/=== (php/strlen json) (php/file_put_contents tmp json))
                       (php/rename tmp path))]
@@ -100,16 +115,32 @@
     (when-not written? (reset! write-failed true))
     written?))
 
-(defn- update-book! [change]
+(defn- update-book! [change & [failure-result]]
   ;; The score file is replaced on save. Lock a stable path across the read and write.
   (let [lock (php/fopen (str (scores-path) ".lock") "c")]
     (try
       (let [locked?          (and lock (php/flock lock php/LOCK_EX))
             [updated result] (change (load-scores))]
-        (when updated
-          (if locked? (write-scores! updated) (reset! write-failed true)))
-        result)
+        (if (or (nil? updated) (and locked? (write-scores! updated)))
+          result
+          (do (reset! write-failed true)
+              (if (some? failure-result) failure-result result))))
       (finally (when lock (php/fclose lock))))))
+
+(defn award-milestones! [ids]
+  (if (empty? ids)
+    []
+    (update-book!
+     (fn [book]
+       (let [earned (or (:milestones book) [])
+             awards (reduce (fn [out id]
+                              (if (and (contains? milestone-ids id)
+                                       (not (contains? (set earned) id))
+                                       (not (contains? (set out) id)))
+                                (conj out id) out))
+                            [] ids)]
+         [(when-not (empty? awards) (assoc book :milestones (into earned awards))) awards]))
+     [])))
 
 (defn daily-best [daily]
   (when (some? daily)

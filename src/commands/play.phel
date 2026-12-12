@@ -3,7 +3,7 @@
   (:require phel.string :as str)
   (:require phel-doom.core.state :refer [advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? toggle-switch])
-  (:require phel-doom.glue.controls :refer [continue-pressed? daily-pressed? wheel-weapon-step refresh-from-keys key-states rising-edges
+  (:require phel-doom.glue.controls :refer [continue-pressed? daily-pressed? milestones-pressed? milestone-action wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
   (:require phel-doom.core.physics  :refer [apply-physics tick-heartbeat tick-blood-drops tick-stamina])
   (:require phel-doom.core.engine   :refer [mark-visible-cells])
@@ -24,10 +24,10 @@
   (:require phel-doom.core.perf     :refer [target-frame-us cap-dims auto-pixel-scale auto-cal-frames])
   (:require phel-doom.core.version  :refer [version])
   (:require phel-doom.core.format   :refer [accuracy-pct run-grade])
-  (:require phel-doom.io.scores   :refer [empty-scores utc-date daily-best update-daily! update-level-time! update-scores! scores-write-failed?])
+  (:require phel-doom.io.scores   :refer [empty-scores load-scores award-milestones! utc-date daily-best update-daily! update-level-time! update-scores! scores-write-failed?])
   (:require phel-doom.io.render   :refer [render! clear-screen
                                           read-perf-snapshot scene-rows
-                                          render-start-menu render-settings!
+                                          render-start-menu render-awards! render-milestones! render-settings!
                                           render-death-screen render-victory-screen
                                           render-intermission-screen])
   (:require phel-doom.io.input    :refer [init-input! restore! sync-gpm! drain-keys rearm-mouse! terminal-program terminal-type linux-console? start-menu-notice mouse-usable? install-signal-handlers! install-resize-handler! resized? resize-armed? interrupted?]))
@@ -1138,7 +1138,7 @@
                   (quit-confirmed? world (:quit-request edges))
                   (interrupted?))
               (do (when (:paused world) (persist-settings! world))
-                  :quit)
+                  (result-end :quit world t-start now))
 
               :else
               ;; Stamp the scene height AND width the renderer will use this
@@ -1213,27 +1213,23 @@
                     (music/pause-music!)
                     (music/resume-music!)))
                 (cond
-                  ;; Pause-menu Quit / Restart (#203): hand the run
-                  ;; lifecycle the same signals the end screen uses. Persist
-                  ;; settings first (Quit never hits the resume transition).
-                  (= (:pause-action world') :quit)
-                  (do (persist-settings! world') :quit)
-                  (= (:pause-action world') :restart)
-                  (do (persist-settings! world') :restart)
-                  (php/<= (:lives world') 0)          (do (death-beat! world' fps frame-ms rows cols px2?)
-                                                          (result-end :game-over world' t-start now))
-                  (on-door? world')                   (do (play-door-sfx world')
-                                                          (door-result world' t-start now))
-                  :else                               (recur world' now ms
-                                                             (fps-from-ms ms)
-                                                             now-keys
-                                                             [rows cols]
-                                                             cal'
-                                                             drawn'
-                                                             (:pos look)
-                                                             size
-                                                             (php/+ poll-frame 1)
-                                                             [trows tcols]))))))))))
+                  (:pause-action world')
+                  (do (persist-settings! world')
+                      (result-end (:pause-action world') world' t-start now))
+                  (php/<= (:lives world') 0) (do (death-beat! world' fps frame-ms rows cols px2?)
+                                                 (result-end :game-over world' t-start now))
+                  (on-door? world')          (do (play-door-sfx world')
+                                                 (door-result world' t-start now))
+                  :else                      (recur world' now ms
+                                                    (fps-from-ms ms)
+                                                    now-keys
+                                                    [rows cols]
+                                                    cal'
+                                                    drawn'
+                                                    (:pos look)
+                                                    size
+                                                    (php/+ poll-frame 1)
+                                                    [trows tcols]))))))))))
 
 ;; =====================================================================
 ;; § End screens (death / victory)
@@ -1289,7 +1285,7 @@
                                       (:kills result)
                                       (or (:secrets-found result) 0)
                                       (or (:secrets-total result) 0)
-                                      (php/intdiv (:level-ms result) 1000) (:split result)))
+                                      (php/intdiv (:level-ms result) 1000) (:split result) (:awards result)))
         (php/usleep menu-frame-us)
         (let [pressed (drain-keys)]
           (cond
@@ -1366,16 +1362,27 @@
   (when (and (= :normal (:difficulty options)) (eligible-run? stats options))
     (:daily options)))
 
-(defn- clear-result! [outcome carry options]
-  (if (and (map? outcome) (:cleared-level outcome))
+(defn milestone-events [stats options result]
+  (if (and (record-difficulty stats options) (not (:quick-loaded? result)))
+    (vec (concat
+          (when (> (or (:secrets-found result) 0) 0) [:first-secret])
+          (when (and (:cleared-level result) (= 0 (:damage-taken result))) [:untouched])
+          (when (:victory result) [:victory])))
+    []))
+
+(defn- boundary-result! [outcome carry options]
+  (if (map? outcome)
     (let [stats (merge-run-stats carry outcome)]
       (if (:daily options)
         (do
           (when (:next-level outcome)
             (update-daily! (daily-entry stats options) (:level outcome) nil))
           outcome)
-        (assoc outcome :split (update-level-time! (record-difficulty stats options)
-                                                  (:cleared-level outcome) (:level-ms outcome)))))
+        (assoc outcome
+               :awards (award-milestones! (milestone-events stats options outcome))
+               :split (when (:cleared-level outcome)
+                        (update-level-time! (record-difficulty stats options)
+                                            (:cleared-level outcome) (:level-ms outcome))))))
     outcome))
 
 (defn- end-scores! [stats options result kills time difficulty]
@@ -1391,7 +1398,7 @@
        :practice? (nil? category)
        :bests (or (get-in book [:campaigns difficulty]) empty-scores)
        :legacy (:legacy book)
-       :split (:split result)})))
+       :split (:split result) :awards (:awards result)})))
 
 (defn- handle-end
   "Show the end screen for `end-fn` (death or victory), persist the
@@ -1537,14 +1544,18 @@
                    :full-map? full-map? :demo-phase demo-phase :replay? (demo/replaying?)}
           entry   (if resume (adopt-loaded-world w2 w1b) w3d)
           outcome (game-loop entry max-rows max-cols)
-          result  (clear-result! outcome carry-stats options)]
+          result  (boundary-result! outcome carry-stats options)]
+      (when (and (or (:quit result) (:restart result)) (seq (:awards result)) (not (interrupted?)))
+        (let [[rows cols] (term-size)]
+          (render-awards! cols rows (:awards result))
+          (php/usleep 1000000)))
       (cond
-        (= result :quit)
+        (:quit result)
         nil
 
         ;; Pause-menu Restart (#203): restart the whole run from L1 with a
         ;; fresh seed, same reset as a fresh end-screen restart.
-        (= result :restart)
+        (:restart result)
         (recur 1 max-lives 0 0 (start-run-stats 1) (or (:seed daily) (demo/restart-seed!)) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings nil)
 
         (and (map? result) (:next-level result) (= :quit (intermission-loop result)))
@@ -1663,6 +1674,20 @@
   (let [daily (rng/daily-challenge date version)]
     (assoc daily :best (daily-best daily) :selected? (:selected? offer))))
 
+(defn- milestones-screen! []
+  (let [earned (:milestones (load-scores))]
+    (loop [dims [0 0] frame 0]
+      (let [[rows cols] (if (poll-size? frame) (term-size) dims)]
+        (redraw-if-resized dims rows cols)
+        (when (menu-redraw? frame dims [rows cols] nil nil)
+          (render-milestones! cols rows earned))
+        (php/usleep menu-frame-us)
+        (let [action (milestone-action (drain-keys))]
+          (cond
+            (interrupted?) :quit
+            action         action
+            :else          (recur [rows cols] (php/+ frame 1))))))))
+
 (defn- show-start-menu!
   "Block on the start screen until the player acts. ENTER (or
    space) starts; `s` opens settings (returning here after); `q` quits.
@@ -1694,6 +1719,10 @@
           (or (str/contains? pressed "q") (interrupted?))  :quit
           (and date (not= date (:date daily)))
           (recur (title-daily! daily date) settings summary [rows cols] 0 [rows cols])
+          (milestones-pressed? pressed)
+          (if (= :quit (milestones-screen!))
+            :quit
+            (recur daily settings summary [rows cols] 0 [rows cols]))
           (and daily (daily-pressed? pressed))             {:settings settings :daily daily}
           (and (map? summary) (continue-pressed? pressed))
           (if-let [saved (load-game quick-save-slot)]

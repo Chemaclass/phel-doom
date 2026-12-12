@@ -108,75 +108,91 @@
               [(row (str "best: " (level-time previous)))
                (row (str "difference: " (php/sprintf "%+.3fs" (php// (php/- (:elapsed-ms split) previous) 1000.0))))]))))))
 
+(def- milestone-names
+  {:first-secret "First Secret" :untouched "Untouched" :victory "Victory"})
+
+(defn- award-rows [awards width]
+  (if (seq awards)
+    (vec (concat
+          [(end-centre "NEW MILESTONES" width "\e[93;1m")]
+          (map (fn [award] (end-centre (get milestone-names award "") width "\e[97m")) awards)))
+    []))
+
 (defn- end-rows
   [title-sgr title did-what kills survived-s level level-name scores summary rows width]
-  (let [bl            (end-row-text "" width)
-        budget        (php/max 0 (php/- rows 2))
-        difficulty    (php/strtoupper (name (or (:difficulty scores) :normal)))
-        daily         (:daily scores)
-        category      (end-centre (if daily
-                                    (str (when (:practice? scores) "PRACTICE ") "DAILY " (:date daily))
-                                    (str (if (:practice? scores) "PRACTICE" "CAMPAIGN") " - " difficulty))
-                                  width "\e[93;1m")
-        heading       (if (php/< budget 3)
-                        [category]
-                        [(end-centre title width title-sgr) category])
-        replay        [(end-centre (if daily "r/R Daily L1  q quit" "r new  R same  q quit") width "\e[97;1m")]
-        stat          (fn [text] (str "\e[97m" (end-row-text (str "  " text) width) "\e[0m"))
-        run-rows      (vec (take (php/max 0 (php/- budget (count heading) (count replay)))
-                                 [(stat (str did-what " L" level " " level-name))
-                                  (stat (str "kills:    " kills))
-                                  (stat (str "time:     " (if (and daily (some? (:active-ms daily)))
-                                                            (level-time (:active-ms daily))
-                                                            (format-duration survived-s))))]))
-        split-block   (vec (take (php/max 0 (php/- budget (count heading) (count run-rows) (count replay)))
-                                 (or (split-rows (:split scores) width) [])))
-        available     (php/max 0 (php/- budget (count heading) (count run-rows) (count replay) (count split-block)))
-        best-block    (if daily
-                        (let [best (:best daily)]
-                          (vec (concat
-                                [:sep (stat (str "best level: " (or (:level best) 0)))]
-                                (when (some? (:victory-ms best))
-                                  [(stat (str "best win: " (level-time (:victory-ms best))))]))))
-                        (vec (concat
-                              [:sep (end-centre (str difficulty " CAMPAIGN BESTS") width "\e[93;1m")]
-                              (best-rows (:bests scores) width))))
-        show-bests?   (php/<= (count best-block) available)
-        after-bests   (if show-bests? (php/- available (count best-block)) available)
-        legacy-block  (if (and (not daily) (:legacy scores))
-                        (vec (concat
-                              [:sep (end-centre "LEGACY BESTS" width "\e[97;1m")]
-                              (best-rows (:legacy scores) width)))
-                        [])
-        show-legacy?  (php/<= (count legacy-block) after-bests)
-        after-legacy  (if show-legacy? (php/- after-bests (count legacy-block)) after-bests)
-        wkl           (if summary (weapon-kills-line (:kills-by-weapon summary)) "")
-        sum-rows      (if summary
-                        (vec (concat
-                              [:sep (stat (str "accuracy: " (:accuracy summary) "%"))]
-                              (if (php/> (or (:secrets-total summary) 0) 0)
-                                [(stat (str "secrets:  " (:secrets-found summary)
-                                            "/" (:secrets-total summary)))]
-                                [])
-                              [(stat (str "damage:   " (or (:damage-taken summary) 0)))]
-                              (if (php/=== wkl "")
-                                []
-                                [(stat (str "by: " wkl))])
-                              [(end-centre (str "RANK  " (:grade summary)) width
-                                           (grade-sgr (:grade summary)))]))
-                        [])
-        show-summary? (php/<= (count sum-rows) after-legacy)
-        after-summary (if show-summary? (php/- after-legacy (count sum-rows)) after-legacy)
-        credits       (if (php/>= after-summary 3)
-                        [:sep
-                         (str "\e[2;97m" (end-row-text "  phel-doom by Chemaclass" width) "\e[0m")
-                         (str "\e[2;97m" (end-row-text "  written in Phel Lang" width) "\e[0m")]
-                        [])
-        padding?      (php/>= (php/- after-summary (count credits)) 2)]
+  (let [bl             (end-row-text "" width)
+        budget         (php/max 0 (php/- rows 2))
+        difficulty     (php/strtoupper (name (or (:difficulty scores) :normal)))
+        daily          (:daily scores)
+        category       (end-centre (if daily
+                                     (str (when (:practice? scores) "PRACTICE ") "DAILY " (:date daily))
+                                     (str (if (:practice? scores) "PRACTICE" "CAMPAIGN") " - " difficulty))
+                                   width "\e[93;1m")
+        heading        (if (php/< budget 3)
+                         [category]
+                         [(end-centre title width title-sgr) category])
+        replay         [(end-centre (if daily "r/R Daily L1  q quit" "r new  R same  q quit") width "\e[97;1m")]
+        stat           (fn [text] (str "\e[97m" (end-row-text (str "  " text) width) "\e[0m"))
+        body-space     (php/max 0 (php/- budget (count heading) (count replay)))
+        reserve-grade? (and (seq (:awards scores)) (some? summary) (php/> body-space 1))
+        detail-space   (php/- body-space (if reserve-grade? 1 0))
+        award-block    (take-last detail-space (award-rows (:awards scores) width))
+        stat-space     (php/- detail-space (count award-block))
+        run-rows       (take-last stat-space
+                                  [(stat (str did-what " L" level " " level-name))
+                                   (stat (str "kills:    " kills))
+                                   (stat (str "time:     " (if (and daily (some? (:active-ms daily)))
+                                                             (level-time (:active-ms daily))
+                                                             (format-duration survived-s))))])
+        split-block    (vec (take (php/- stat-space (count run-rows))
+                                  (or (split-rows (:split scores) width) [])))
+        available      (php/- stat-space (count run-rows) (count split-block))
+        best-block     (if daily
+                         (let [best (:best daily)]
+                           (vec (concat
+                                 [:sep (stat (str "best level: " (or (:level best) 0)))]
+                                 (when (some? (:victory-ms best))
+                                   [(stat (str "best win: " (level-time (:victory-ms best))))]))))
+                         (vec (concat
+                               [:sep (end-centre (str difficulty " CAMPAIGN BESTS") width "\e[93;1m")]
+                               (best-rows (:bests scores) width))))
+        show-bests?    (php/<= (count best-block) available)
+        after-bests    (if show-bests? (php/- available (count best-block)) available)
+        legacy-block   (if (and (not daily) (:legacy scores))
+                         (vec (concat
+                               [:sep (end-centre "LEGACY BESTS" width "\e[97;1m")]
+                               (best-rows (:legacy scores) width)))
+                         [])
+        show-legacy?   (php/<= (count legacy-block) after-bests)
+        after-legacy   (if show-legacy? (php/- after-bests (count legacy-block)) after-bests)
+        wkl            (if summary (weapon-kills-line (:kills-by-weapon summary)) "")
+        sum-rows       (if summary
+                         (vec (concat
+                               [:sep (stat (str "accuracy: " (:accuracy summary) "%"))]
+                               (if (php/> (or (:secrets-total summary) 0) 0)
+                                 [(stat (str "secrets:  " (:secrets-found summary)
+                                             "/" (:secrets-total summary)))]
+                                 [])
+                               [(stat (str "damage:   " (or (:damage-taken summary) 0)))]
+                               (if (php/=== wkl "")
+                                 []
+                                 [(stat (str "by: " wkl))])
+                               [(end-centre (str "RANK  " (:grade summary)) width
+                                            (grade-sgr (:grade summary)))]))
+                         [])
+        show-summary?  (php/<= (count sum-rows) after-legacy)
+        after-summary  (if show-summary? (php/- after-legacy (count sum-rows)) after-legacy)
+        credits        (if (php/>= after-summary 3)
+                         [:sep
+                          (str "\e[2;97m" (end-row-text "  phel-doom by Chemaclass" width) "\e[0m")
+                          (str "\e[2;97m" (end-row-text "  written in Phel Lang" width) "\e[0m")]
+                         [])
+        padding?       (php/>= (php/- after-summary (count credits)) 2)]
     (vec (concat
           (if padding? [bl] [])
-          heading run-rows split-block
-          (if show-summary? sum-rows [])
+          heading run-rows split-block award-block
+          (if show-summary? sum-rows
+              (when reserve-grade? [(end-centre (str "RANK  " (:grade summary)) width (grade-sgr (:grade summary)))]))
           (if show-bests? best-block [])
           (if show-legacy? legacy-block [])
           replay credits
@@ -325,7 +341,8 @@
                      :else                          nil)
         daily-line (when daily
                      (pad-visible (str "  " (when-not (:selected? daily) "\e[93mD\e[40;97m ")
-                                       "Daily " (:date daily) " UTC #" (:seed daily) " (Normal)") w))
+                                       (if (:selected? daily) "Daily (Normal) " "Daily ") (:date daily) " UTC #" (:seed daily)
+                                       (when-not (:selected? daily) " (Normal)")) w))
         daily-best (:best daily)
         best-line  (when daily-best
                      (pad-visible (str "  Daily best L" (:level daily-best)
@@ -334,8 +351,8 @@
         footer     (vec (concat
                          [:sep (if save-line (pad-visible save-line w) blank)
                           (pad-visible (if (:selected? daily)
-                                         "  \e[93mENTER\e[40;97m Daily (Normal)  \e[93ms\e[40;97m settings  \e[93mq\e[40;97m quit"
-                                         "    \e[93mENTER\e[40;97m start   \e[93ms\e[40;97m settings   \e[93mq\e[40;97m quit") w)
+                                         " \e[93mENTER\e[40;97m Daily  \e[93ms\e[40;97m settings  \e[93mm\e[40;97m Milestones \e[93mq\e[40;97m quit"
+                                         " \e[93mENTER\e[40;97m start  \e[93ms\e[40;97m settings  \e[93mm\e[40;97m Milestones  \e[93mq\e[40;97m quit") w)
                           (or daily-line blank)]
                          (when best-line [best-line])))]
     (vec (cond
@@ -376,6 +393,24 @@
                       (start-menu-rows rows mouse-note mouse? summary daily)
                       start-menu-width)))
 
+(defn render-awards! [cols rows awards]
+  (render-end-screen cols rows "\e[48;5;233m" (award-rows awards start-menu-width) start-menu-width))
+
+(defn render-milestones! [cols rows earned]
+  (let [width   start-menu-width
+        known   (set (or earned []))
+        row     (fn [text] (str "\e[97m" (end-row-text (str "  " text) width) "\e[0m"))
+        entries [[:first-secret "Find a secret in a campaign."]
+                 [:untouched "Clear a level without losing health."]
+                 [:victory "Complete a campaign."]]
+        items   (vec (concat
+                      [(end-centre "MILESTONES" width "\e[93;1m") :sep]
+                      (mapcat (fn [[key rule]]
+                                [(row (str (get milestone-names key) " - " (if (contains? known key) "Earned" "Remaining")))
+                                 (row rule) (row "")]) entries)
+                      [(end-centre "M/ENTER back  Q quit" width "\e[97;1m")]))]
+    (render-end-screen cols rows "\e[48;5;233m" items width)))
+
 (defn render-settings!
   "Full-screen wash + centred settings box, for the start-menu options
    screen (no game frame behind it). `settings` is the live map and
@@ -399,7 +434,7 @@
   "Interior rows for the between-level card (#470): what you just did on
    the level you finished. Pure so the content is testable without the
    ANSI wash."
-  [level level-name kills secrets-found secrets-total ^int survived-s width & [split]]
+  [level level-name kills secrets-found secrets-total ^int survived-s width & [split awards]]
   (let [bl   (end-row-text "" width)
         stat (fn [text] (str "\e[97m" (end-row-text (str "  " text) width) "\e[0m"))]
     (vec (concat
@@ -412,17 +447,18 @@
             [(stat (str "secrets:  " secrets-found "/" secrets-total))]
             [])
           (or (split-rows split width) [(stat (str "time:     " (format-duration survived-s)))])
+          (award-rows awards width)
           [bl
            (end-centre "press any key" width "\e[2;97m")
            bl]))))
 
 (defn render-intermission-screen
   "Show the cleared level, its results and an optional previous-best comparison."
-  [cols rows level level-name kills secrets-found secrets-total ^int survived-s & [split]]
+  [cols rows level level-name kills secrets-found secrets-total ^int survived-s & [split awards]]
   (let [w (end-box-width-for cols)]
     (render-end-screen cols rows "\e[48;5;235m"
                        (intermission-rows level level-name kills secrets-found
-                                          secrets-total survived-s w split)
+                                          secrets-total survived-s w split awards)
                        w)))
 
 (defn render-death-screen

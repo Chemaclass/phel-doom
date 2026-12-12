@@ -23,13 +23,11 @@ The result uses the difficulty of the level you finished. If a quick-load change
 
 `update-scores! difficulty kills level survived-s victory?` reads all records. A nil difficulty skips the write. Otherwise `merge-run` updates just the selected difficulty. The end screen shows that difficulty's bests and labels older scores as legacy.
 
-A missing or malformed file starts with no records. A failed write leaves the game playable. The game checks `scores-write-failed?` on exit and reports the failure.
+A missing or malformed file starts with no records. Games sharing the score file take turns updating it using an adjacent `.lock` file. A failed write leaves the old file intact. The game checks `scores-write-failed?` on exit and reports the failure.
 
 ## Level times
 
 Each eligible door crossing compares the active level clock with the previous best before saving. `level-times` stores integer milliseconds by difficulty and completed level. Zero is a valid time. Missing entries mean there is no previous clear. The comparison uses the same eligibility rules as campaign records and remains visible on the final victory screen.
-
-A failed write leaves the old file intact and produces a warning when the game closes.
 
 ## Run summary + grade (end screen)
 

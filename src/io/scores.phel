@@ -75,14 +75,25 @@
     (when-not written? (reset! write-failed true))
     written?))
 
+(defn- update-book! [change]
+  ;; The score file is replaced on save. Lock a stable path across the read and write.
+  (let [lock (php/fopen (str (scores-path) ".lock") "c")]
+    (try
+      (let [locked?          (and lock (php/flock lock php/LOCK_EX))
+            [updated result] (change (load-scores))]
+        (when updated
+          (if locked? (write-scores! updated) (reset! write-failed true)))
+        result)
+      (finally (when lock (php/fclose lock))))))
+
 (defn update-level-time! [difficulty level elapsed-ms]
   (when (some? difficulty)
-    (let [book     (load-scores)
-          previous (get-in book [:level-times difficulty level])
-          result   {:level level :elapsed-ms elapsed-ms :previous-ms previous}]
-      (when (or (nil? previous) (< elapsed-ms previous))
-        (write-scores! (assoc-in book [:level-times difficulty level] elapsed-ms)))
-      result)))
+    (update-book!
+     (fn [book]
+       (let [path     [:level-times difficulty level]
+             previous (get-in book path)]
+         [(when (or (nil? previous) (< elapsed-ms previous)) (assoc-in book path elapsed-ms))
+          {:level level :elapsed-ms elapsed-ms :previous-ms previous}])))))
 
 (defn merge-run
   "Pure merge: fold a finished run's stats (kills, level, survived-s,
@@ -102,11 +113,11 @@
 (defn update-scores!
   "Merge a campaign result into its difficulty. Practice runs pass nil and only read."
   [difficulty kills level survived-s victory?]
-  (let [book (load-scores)]
-    (if (nil? difficulty)
-      book
-      (let [prev    (or (get-in book [:campaigns difficulty]) empty-scores)
-            bests   (merge-run prev kills level survived-s victory?)
-            updated (assoc-in book [:campaigns difficulty] bests)]
-        (write-scores! updated)
-        updated))))
+  (if (nil? difficulty)
+    (load-scores)
+    (update-book!
+     (fn [book]
+       (let [path    [:campaigns difficulty]
+             prev    (or (get-in book path) empty-scores)
+             updated (assoc-in book path (merge-run prev kills level survived-s victory?))]
+         [updated updated])))))

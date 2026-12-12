@@ -1,7 +1,7 @@
 (ns phel-doom.commands.play
   (:require phel.cli :as cli)
   (:require phel.string :as str)
-  (:require phel-doom.core.state :refer [advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle toggle-debug toggle-map toggle-pause toggle-sound])
+  (:require phel-doom.core.state :refer [advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? toggle-switch])
   (:require phel-doom.glue.controls :refer [continue-pressed? wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
@@ -413,6 +413,22 @@
     [(php/intval (php/+ (:x p) (php/cos a)))
      (php/intval (php/+ (:y p) (php/sin a)))]))
 
+(defn- facing-recess? [world]
+  (and (= [8 13] (cell-ahead world)) (secret? (:grid world) 8 13)))
+
+(defn- checkpoint-hint [world]
+  (when (and (:checkpoint? world) (not (:quick-loaded? world)))
+    (let [player (:player world)
+          x      (:x player)
+          y      (:y player)]
+      (cond
+        (and (>= x 7.0) (>= y 12.0) (facing-recess? world)
+             (or (nil? (:recess-until world)) (< (:game-time world) (:recess-until world)))) :use
+        (or (:left-checkpoint? world) (< y 13.0) (>= x 8.0)
+            (<= (php/cos (:angle player)) 0.5)) nil
+        (< x 7.0) :move
+        :else :turn))))
+
 (defn- try-reveal-secret
   "Action-key handler: when F was just pressed AND the cell directly
    in front of the player is an unrevealed secret wall, swap that
@@ -569,7 +585,10 @@
             w2   (apply-physics (tick-stamina w1c dt) dt)
             ;; Step-on pickups, in one pass that resolves the player's
             ;; cell once (order + semantics live in core/pickups).
-            w4g  (tick-pickups w2)
+            w4g  (tick-pickups
+                  (if (:checkpoint? w2)
+                    (note-checkpoint-progress w2 (and (nil? (:recess-until w2)) (facing-recess? w2)))
+                    w2))
             w5   (tick-enemies  w4g dt)
             ;; Casters that released this frame have :fire-now set;
             ;; spawn + march their bolts and resolve player impacts
@@ -695,6 +714,8 @@
      :hostile?             (target-in-sights? world)
      :msg-text             (:msg-text world)
      ;; First-run key hints (#467).
+     :checkpoint?          (:checkpoint? world)
+     :checkpoint-hint      (checkpoint-hint world)
      :hint-secs            (or (:hint-secs world) 0.0)
      ;; HUD symbol set (#471): resolved once per frame, never per cell.
      :ascii-glyphs?        (php/=== :ascii (:glyphs (:settings world)))

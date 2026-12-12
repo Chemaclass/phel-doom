@@ -30,7 +30,9 @@
   (let [world               (build-world 1 10)
         {:keys [x y angle]} (:player world)]
     (is (>= (cast-ray (:pgrid world) x y angle) 4.0))
-    (is (= 166923737 (rng/next-raw!)) "the opening view consumes no extra random draw")))
+    (let [before @rng/state]
+      (opening-angle world)
+      (is (= before @rng/state) "the opening view consumes no extra random draw"))))
 
 (def opening-corner-grid
   [[1 1 1 1 1 1 1 1 1]
@@ -650,3 +652,35 @@
     (is (= (:grid first) (:grid again)))
     (is (= (:keycards first) (:keycards again)))
     (is (= (:player first) (:player again)))))
+
+(deftest test-level-one-starts-at-the-checkpoint-facing-the-lane
+  (rng/seed! 7)
+  (let [p (:player (build-world 1 10))]
+    (is (= [2.5 13.5 0.0] [(:x p) (:y p) (:angle p)]))))
+
+(deftest test-level-one-checkpoint-protects-the-route-across-seeds
+  (let [shapes (php/array)]
+    (foreach [seed (range 1 41)]
+      (rng/seed! seed)
+      (let [world  (build-world 1 10)
+            grid   (:grid world)
+            player (:player world)
+            doors  (exit-doors grid 2 13)]
+        (is (= [2.5 13.5 0.0] [(:x player) (:y player) (:angle player)]))
+        (foreach [x (range 2 8)]
+          (is (= cell-floor (get-in grid [13 x])) (str "clear lane at " x)))
+        (foreach [y (range 9 14)]
+          (is (= cell-floor (get-in grid [y 7])) (str "clear arch route at " y)))
+        (is (= cell-wall (get-in grid [10 6])))
+        (is (= cell-wall (get-in grid [10 8])))
+        (is (= cell-secret (get-in grid [13 8])))
+        (is (= 1 (count doors)))
+        (is (true? (get (first doors) 2)) "the exit is reachable without revealing the secret")
+        (is (every? (fn [e] (< (:y e) 9.0)) (:enemies world)) "no enemy starts in the checkpoint")
+        (php/array_push shapes (php/md5 (str grid)))
+        (rng/seed! seed)
+        (let [again (build-world 1 10)]
+          (is (= grid (:grid again)))
+          (is (= player (:player again)))
+          (is (= (:enemies world) (:enemies again))))))
+    (is (> (php/count (php/array_unique shapes)) 1) "the room varies across seeds")))

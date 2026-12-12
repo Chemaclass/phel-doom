@@ -244,6 +244,10 @@ At 80 columns, the compass and cue use columns 40 to 63. This leaves room for fu
 
 **Message line (#456).** Row 3, left-aligned: `Picked up the BLUE keycard.`, `You got the SHOTGUN!`, a slot switch. World fields `:msg-text` / `:msg-secs` (`state/push-msg`, 2.0 s), decayed in `combat/decay-timers`. `message-visible?` needs text, time left and `vh >= 8`. It clips at the minimap's left margin, since the panel also starts on row 3. Before it, every pickup was the same tink.
 
+A striped lintel spans the gateposts on the approach to the yard. Nearer walls and enemies hide it.
+
+The checkpoint replaces the first hints with movement and turn instructions. Facing the marked recess within reach shows `F` for up to five seconds on the game clock. Turning away or opening the recess hides the prompt.
+
 **Hint strip (#467).** A dim line at the bottom of level 1 shows how to move, look, fire, use and open help. It includes the mouse only when `:mouse` is on. The hint disappears after 15 seconds or once the player has moved, turned and fired (`note-hint-progress`). It stays hidden below `vh` 12.
 
 Quick-saves omit the message and hint strip.

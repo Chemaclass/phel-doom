@@ -6,7 +6,7 @@
 
 | # | Name | Room | Lock | Enemies | Chase | `:walls` | Theme | Weapon debut |
 |---|---|---|---|---|---|---|---|---|
-| 1 | imps | procgen 22x16 | - | 4 imps | 0.8 | 12 | base | - |
+| 1 | imps | checkpoint 22x16 | - | 4 imps | 0.8 | 12 | base | - |
 | 2 | demons | layout 24x18 | - | 5 demons, 2 imps | 1.0 | 12 | steel | shotgun |
 | 3 | cacodemons | layout 28x24 | - | 3 cacos, 2 demons, 2 imps | 1.2 | 18 | steel | chaingun |
 | 4 | barons | fortress 44x28 | blue | 3 barons, 4 demons, 2 imps | 1.4 | - | moss | chainsaw |
@@ -17,7 +17,8 @@
 | 9 | the brood | procgen 54x32 | - | 6 pinkies, 4 barons, 2 mancubi | 2.0 | 78 | rust | - |
 | 10 | the final | hand-authored arena | boss | 1 cyber (50 HP), 2 imps (max 1 alive) | 1.6 | - | hell | - |
 
-- **Procgen** (L1, L9): `random-grid` builds the room from `:size` and `:walls`.
+- **Checkpoint** (L1) keeps the entrance clear and scatters obstacles in the yard.
+- **Procgen** (L9): `random-grid` builds the room from `:size` and `:walls`.
 - **Fixed shell** (L2, L3, L5-L8) starts with an empty bordered room and a spawn point. Each run scatters `:walls` groups of walls inside.
 - **Fortress** (L4) has two wings, a blue gate, a secret alcove and a switch that opens a shortcut.
 - **Hand-authored arena** (L10): the layout pins walls, 2 secrets and 2 switches. No random walls: switch targets are fixed cells.
@@ -30,7 +31,9 @@ Chase speed rises through L9, then drops to 1.6 for the L10 dodging arena. L1 ha
 
 ### Opening view
 
-On level 1, the player keeps the random starting direction unless a wall or secret is less than two tiles straight ahead. A nearby exit stays in view.
+Level 1 starts at `[2.5 13.5]` facing east. The lane turns north at column 7 between two gateposts. The optional secret is at `[8 13]`. Enemies start in the yard, which occupies the first nine rows. Its obstacles and the exit on the north wall vary by seed.
+
+The opening check keeps this heading when at least two tiles are clear. A nearby exit stays in view.
 
 If the view is blocked, `opening-angle` tries the other seven directions in clockwise 45-degree steps. It picks the first with four clear tiles. If none qualifies, it keeps the longest view, breaking ties in favour of the first direction checked. This uses no extra random numbers, so the same seed keeps the same map, enemies and pickups.
 
@@ -42,7 +45,7 @@ Either wing leads to the blue key in the north court at `[22.5 6.5]`. Press F at
 
 ### Secrets
 
-`build-world` seeds up to two secrets (`map/seed-secrets`) on L1 and L9, which have no `:layout` or lock. The L4 layout includes one secret and L10 includes two. See [map.md](map.md#secret-walls).
+`build-world` seeds up to two secrets (`map/seed-secrets`) on L9. L1 and L4 each include one authored secret and L10 includes two. See [map.md](map.md#secret-walls).
 
 ## Config fields
 

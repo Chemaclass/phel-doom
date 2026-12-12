@@ -5,7 +5,7 @@
   (:require phel-doom.core.engine :refer [mark-visible-cells])
   (:require phel-doom.core.state :refer [rebuild-pgrid new-world new-player])
   (:require phel-doom.core.rng :as rng)
-  (:require phel-doom-tests.io.render-fixtures :refer [world stats])
+  (:require phel-doom-tests.io.render-fixtures :refer [world stats scene])
   (:require phel-doom.io.render.frame-math :refer [halfblock build-sky-halfblock])
   (:require phel-doom.io.render.palette :refer [shade-code-table boss-door-marker])
   (:require phel-doom.io.render.hud :refer [minimap-rows minimap-door-pulse])
@@ -43,10 +43,10 @@
   ;; pixel change - e.g. a regression in the vertical-projection kernel -
   ;; flips a hash and fails loudly. Update the constants DELIBERATELY when
   ;; output is meant to change.
-  (is (= "bf14cf05694bba857c17040eb68c143f" (php/md5 (frame->string world stats 120 30))))
-  (is (= "883d856a189e4978c7f8378e3e0ecb40" (php/md5 (frame->string world stats 80 24))))
-  (is (= "7fd60496784614575350043766f131bb" (php/md5 (frame->string world stats 160 44))))
-  (is (= "2dbfd6784be32f33956af338ef98e7af" (php/md5 (frame->string world (assoc stats :px2? true) 120 30)))))
+  (is (= "a59c1609be16ad804195e295c80ae9ea" (php/md5 (frame->string world stats 120 30))))
+  (is (= "63f9f369f2ee55c290edc9166ea1908d" (php/md5 (frame->string world stats 80 24))))
+  (is (= "1e3920e278032b3b6d325f0dc656d60a" (php/md5 (frame->string world stats 160 44))))
+  (is (= "f80a511074a3c4cbc639507adc00d598" (php/md5 (frame->string world (assoc stats :px2? true) 120 30)))))
 
 (deftest test-full-detail-runs-preserve-visible-cells
   (let [frame (frame->string world (assoc stats :quad true) 120 30)]
@@ -122,7 +122,7 @@
   (let [bob-on  (assoc stats :view-bob 1.0)
         resting (php/md5 (frame->string world bob-on 120 30))
         peak    (php/md5 (frame->string (assoc world :bob-phase (php/* 0.5 php/M_PI)) bob-on 120 30))]
-    (is (= "bf14cf05694bba857c17040eb68c143f" resting)
+    (is (= "a59c1609be16ad804195e295c80ae9ea" resting)
         "View bob on but at rest (bob-phase 0) stays the golden frame")
     (is (not= resting peak) "a mid-stride bob shifts the whole scene")))
 
@@ -134,12 +134,12 @@
   ;; the min-23 CLAMP is guarded by the level-10 test below (this lives-5
   ;; scene's net shift is too shallow to push any wall index past 23).
   (let [firing (php/md5 (frame->string world (assoc stats :fire-anim 0.1) 120 30))]
-    (is (= "bf14cf05694bba857c17040eb68c143f"
+    (is (= "a59c1609be16ad804195e295c80ae9ea"
            (php/md5 (frame->string world stats 120 30)))
         "not firing (no :fire-anim) stays the golden frame - byte-identical")
-    (is (= "2504e7f2dcaec1d303c93c0d2b5a5dcc" firing)
+    (is (= "827b0c600da216ede894bee1c6e3bccd" firing)
         "a fresh shot brightens the walls to this exact frame")
-    (is (not= "bf14cf05694bba857c17040eb68c143f" firing)
+    (is (not= "a59c1609be16ad804195e295c80ae9ea" firing)
         "firing genuinely changes the scene bytes")))
 
 (deftest test-muzzle-extralight-clamps-the-negative-haze
@@ -177,7 +177,7 @@
 (defn- golden-frame [level ^float pitch px2?]
   (rng/seed! level)
   (frame->string
-   (assoc-in (mark-visible-cells (build-world level 5 0 :normal #{:pistol}))
+   (assoc-in (scene level)
              [:player :pitch] pitch)
    (assoc stats :level level :px2? px2?)
    120 30))
@@ -185,8 +185,8 @@
 (def golden-geometry-cases
   ;; [level pitch px2? md5] - pitch +0.8 looks up (sky-heavy top), -0.8
   ;; looks down (floor pulled up into view), 0.0 is level gaze.
-  [[1  0.8  false "2caf0621642d85a774bb1def08a1f301"]
-   [1  -0.8 false "fe4094b9b35539a80a94b0439cbc2141"]
+  [[1  0.8  false "0b8e832a813fb9e56f314ffa9168d281"]
+   [1  -0.8 false "baec95af6920d43d292b2d03c3824fc6"]
    [3  0.0  false "7cdb58e4ea8521db86ba0bfa7d594348"]
    [7  0.0  false "fe0ee79e0c2915a7d8599812ee0ce5e0"]
    [10 0.0  false "8180675f432f08e61349741092819705"]
@@ -213,12 +213,9 @@
 ;; hashes only exercise the empty-source path. These pin the non-empty
 ;; path: the keycard / weapon-pickup paint passes are guarded by a
 ;; `(seq source)` check (perf #348), and a wrong guard would silently
-;; stop painting them with no other test catching it. (12.77, 12.91) sits
-;; in an open cell ~1.4 units straight ahead of the seeded level-1 spawn
-;; (11.5, 13.5 facing 5.85 rad), so the pickup projects into view and
-;; changes the frame. Re-derive both if the fixture seed ever changes.
+;; stop painting them. Place each pickup just ahead in the checkpoint lane.
 (deftest test-keycard-paints-into-frame
-  (let [w-kc (assoc world :keycards [{:x 12.77 :y 12.91 :colour :blue}])]
+  (let [w-kc (assoc world :keycards [{:x 3.9 :y 13.5 :colour :blue}])]
     (is (not= (frame->string world stats 120 30)
               (frame->string w-kc stats 120 30))
         "a visible keycard paints into the frame")
@@ -227,7 +224,7 @@
         "keycard render stays deterministic")))
 
 (deftest test-weapon-pickup-paints-into-frame
-  (let [w-wp (assoc world :weapon-pickups [{:x 12.77 :y 12.91 :weapon :shotgun}])]
+  (let [w-wp (assoc world :weapon-pickups [{:x 3.9 :y 13.5 :weapon :shotgun}])]
     (is (not= (frame->string world stats 120 30)
               (frame->string w-wp stats 120 30))
         "a visible weapon-pickup paints into the frame")

@@ -11,6 +11,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Added
 
+- Learn movement and turning at the level 1 checkpoint and find an optional stash.
 - Continue a quick-save from the title with `C` and see its level, difficulty and date.
 - Share a campaign layout with `--seed` and copy its code from the info screen.
 - Start level 1 facing open space when a nearby wall fills the view.

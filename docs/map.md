@@ -42,8 +42,8 @@ A grid is a vector of integer rows. Use the named constants rather than raw lite
 Generation uses the seeded `rng`, so the same seed produces the same room.
 
 - `(random-grid w h n-blocks)`: bordered room plus `n-blocks` random 1x1 or 2x2 wall blobs. The border is never overwritten. Size and obstacle density are independent knobs.
-- `(scatter-walls grid [sx sy] n)`: the same blobs on an existing grid (fixed-shell levels), then `seal-pockets` walls off any floor cut off from spawn. The floor stays one connected region, the spawn cell stays clear, and pickups, enemies and the exit are never stranded.
-- `(place-exit grid [sx sy])` floods the floor reachable from spawn and turns one random wall touching it into `cell-door`. An optional third argument lists preferred `[x y]` wall cells. L4 uses this to keep the blue gate in view. If none qualify, the draw uses all walls touching reachable floor. `build-grid` applies the lock afterwards.
+- `(scatter-walls grid [sx sy] n)`: the same blobs on an existing grid (fixed-shell levels), then `seal-pockets` walls off any floor cut off from spawn. An optional fourth argument limits scattering to the first rows so the checkpoint stays clear. The floor stays one connected region, the spawn cell stays clear, and pickups, enemies and the exit are never stranded.
+- `(place-exit grid [sx sy])` floods the floor reachable from spawn and turns one random wall touching it into `cell-door`. An optional third argument lists preferred `[x y]` wall cells. L1 uses the north wall. L4 uses this to keep the blue gate in view. If none qualify, the draw uses all walls touching reachable floor. `build-grid` applies the lock afterwards.
 - `(random-spawn grid)`: `[x y]` at the centre of a random floor cell, retrying until one is found.
 - `(parse-layout rows)`: ASCII layout to `{:grid :spawn}`, nil without `@`. Characters: [level-system.md](level-system.md#layouts-layout).
 

@@ -1659,13 +1659,18 @@
       (str/contains? pressed "\n")
       (str/contains? pressed " ")))
 
+(defn- title-daily! [offer date]
+  (let [daily (rng/daily-challenge date version)]
+    (assoc daily :best (daily-best daily) :selected? (:selected? offer))))
+
 (defn- show-start-menu!
   "Block on the start screen until the player acts. ENTER (or
    space) starts; `s` opens settings (returning here after); `q` quits.
    Other keys are ignored so a stray arrow can't launch the run by
    accident. C rechecks a displayed save and D starts the advertised daily."
-  [settings0 allow-continue? daily]
-  (loop [settings   settings0
+  [settings0 allow-continue? offer]
+  (loop [daily      (when offer (title-daily! offer (utc-date)))
+         settings   settings0
          summary    (when allow-continue? (slot-summary quick-save-slot))
          dims       [0 0]
          frame      0
@@ -1679,23 +1684,26 @@
               notice (start-menu-notice (if mouse? (terminal-program) "") term)]
           (render-start-menu cols rows notice mouse? summary daily)))
       (php/usleep menu-frame-us)
-      (let [pressed (drain-keys)]
+      (let [pressed (drain-keys)
+            date    (when (and daily (or (poll-size? frame) (not= pressed ""))) (utc-date))]
         (cond
           ;; Ctrl-C must work here too: install-signal-handlers! replaces
           ;; the default terminate disposition process-wide, so a menu
           ;; that never dispatches would swallow the signal entirely and
           ;; then fire it at the first frame of the run the player starts.
           (or (str/contains? pressed "q") (interrupted?))  :quit
+          (and date (not= date (:date daily)))
+          (recur (title-daily! daily date) settings summary [rows cols] 0 [rows cols])
           (and daily (daily-pressed? pressed))             {:settings settings :daily daily}
           (and (map? summary) (continue-pressed? pressed))
           (if-let [saved (load-game quick-save-slot)]
             {:settings settings :saved saved}
-            (recur settings :unavailable [0 0] 0 [rows cols]))
+            (recur daily settings :unavailable [0 0] 0 [rows cols]))
           ;; Returning from the settings sub-loop is a fresh entry; reset
           ;; the poll counter so the menu re-samples size eagerly.
-          (str/contains? pressed "s")                      (recur (settings-screen! settings) summary [rows cols] 0 [rows cols])
+          (str/contains? pressed "s")                      (recur daily (settings-screen! settings) summary [rows cols] 0 [rows cols])
           (start-pressed? pressed)                         {:settings settings :daily (when (:selected? daily) daily)}
-          :else                                            (recur settings summary [rows cols] (php/+ frame 1) [rows cols]))))))
+          :else                                            (recur daily settings summary [rows cols] (php/+ frame 1) [rows cols]))))))
 
 (defn- resolve-difficulty
   "Pick the run difficulty: an explicit, valid --difficulty CLI value
@@ -1740,10 +1748,6 @@
           (let [value (get options key)]
             (when (and value (not= "" value)) (str "--" (name key)))))
         [:seed :level :difficulty :god :armory :full-map :record :demo]))
-
-(defn- today! [selected?]
-  (let [daily (rng/daily-challenge (utc-date) version)]
-    (assoc daily :best (daily-best daily) :selected? selected?)))
 
 (defn- run-play [ctx]
   (let [diff-raw    (cli/opt ctx "difficulty")
@@ -1824,7 +1828,7 @@
                 (let [menu (if replay
                              {:settings settings0}
                              (show-start-menu! settings0 (not (or daily? start-level seed record?))
-                                               (when-not conflict (today! daily?))))]
+                                               (when-not conflict {:selected? daily?})))]
                   (if (= menu :quit)
                     {:played? false :recorded? true}
                     (let [daily    (:daily menu)

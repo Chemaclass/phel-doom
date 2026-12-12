@@ -88,7 +88,7 @@ In a regular run, `r` restarts on a fresh map, `R` on the same map. After a deat
 
 Press `D` on the title screen, or launch with `--daily` and press Enter. The title shows the UTC date and seed. Everyone on the same game version plays the same maps from level 1 on Normal. Your saved difficulty stays unchanged.
 
-Play as often as you like. Restarting from pause or pressing `r` or `R` after a result starts level 1 again with the same seed. The session keeps its date through midnight. Relaunch for the next challenge. Loading a save turns the attempt into practice. [Daily records](scores.md) stay separate from campaign records.
+Play as often as you like. Restarting from pause or pressing `r` or `R` after a result starts level 1 again with the same seed. The title updates at UTC midnight. Once you start, the run and its retries keep the original date. Relaunch for the next challenge. Loading a save turns the attempt into practice. [Daily records](scores.md) stay separate from campaign records.
 
 ## CLI flags
 

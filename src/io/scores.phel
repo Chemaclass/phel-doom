@@ -40,6 +40,29 @@
             {} difficulty-choices)
     {}))
 
+(defn- read-daily-results [data]
+  (if (php/is_array data)
+    (reduce (fn [versions version]
+              (let [dates (php/aget data version)
+                    valid (if (php/is_array dates)
+                            (reduce (fn [out date]
+                                      (let [record (php/aget dates date)
+                                            level  (when (php/is_array record) (php/aget record "level"))
+                                            time   (when (php/is_array record) (php/aget record "victory-ms"))]
+                                        (if (and (php/is_numeric level) (php/>= level 1) (php/<= level 10)
+                                                 (or (nil? time) (and (php/is_numeric time) (php/>= time 0))))
+                                          (assoc out date {:level (php/intval level)
+                                                           :victory-ms (when (some? time) (php/intval time))})
+                                          out)))
+                                    {} (php/array_keys dates))
+                            {})]
+                (if (empty? valid) versions (assoc versions version valid))))
+            {} (php/array_keys data))
+    {}))
+
+(defn utc-date [& [timestamp]]
+  (if (nil? timestamp) (php/gmdate "Y-m-d") (php/gmdate "Y-m-d" timestamp)))
+
 (defn load-scores
   "Read campaign bests by difficulty. Old flat files have no known difficulty."
   []
@@ -49,10 +72,12 @@
     (cond
       (not (php/is_array data))                                                        empty-book
       (php/array_key_exists "campaigns" data)
-      (let [book  {:campaigns (read-campaigns (php/aget data "campaigns"))
-                   :legacy (read-bests (php/aget data "legacy"))}
-            times (read-level-times (php/aget data "level-times"))]
-        (if (empty? times) book (assoc book :level-times times)))
+      (let [book       {:campaigns (read-campaigns (php/aget data "campaigns"))
+                        :legacy (read-bests (php/aget data "legacy"))}
+            times      (read-level-times (php/aget data "level-times"))
+            daily      (read-daily-results (php/aget data "daily-results"))
+            with-times (if (empty? times) book (assoc book :level-times times))]
+        (if (empty? daily) with-times (assoc with-times :daily-results daily)))
       (some (fn [field] (php/array_key_exists (name field) data)) (keys empty-scores))
       (assoc empty-book :legacy (read-bests data))
       :else                                                                            empty-book)))
@@ -85,6 +110,23 @@
           (if locked? (write-scores! updated) (reset! write-failed true)))
         result)
       (finally (when lock (php/fclose lock))))))
+
+(defn daily-best [daily]
+  (when (some? daily)
+    (get-in (load-scores) [:daily-results (:version daily) (:date daily)])))
+
+(defn update-daily! [daily level victory-ms]
+  (when (some? daily)
+    (update-book!
+     (fn [book]
+       (let [path     [:daily-results (:version daily) (:date daily)]
+             previous (get-in book path)
+             better?  (or (nil? previous)
+                          (> level (:level previous))
+                          (and (= level (:level previous)) (some? victory-ms)
+                               (or (nil? (:victory-ms previous)) (< victory-ms (:victory-ms previous)))))
+             best     (if better? {:level level :victory-ms victory-ms} previous)]
+         [(when better? (assoc-in book path best)) best])))))
 
 (defn update-level-time! [difficulty level elapsed-ms]
   (when (some? difficulty)

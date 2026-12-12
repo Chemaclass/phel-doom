@@ -248,3 +248,51 @@
     (is (str/contains? out "space/click fire"))
     (is (str/contains? out "[ ] cycle"))
     (is (not (str/contains? out "wheel")))))
+
+(def daily {:date "2026-12-12" :version version :seed 12345})
+
+(deftest test-title-offers-daily-with-save-and-controls-at-80x24
+  (let [out (captured (fn [] (render-start-menu 80 24 nil true
+                                                {:level 4 :difficulty :hard :date "2026-12-11"}
+                                                (assoc daily :best {:level 3 :victory-ms nil}))))]
+    (foreach [text ["Daily 2026-12-12 UTC #12345" "Daily best L3" "Continue L4" "CONTROLS" "settings" "quit"]]
+      (is (str/contains? out text)))))
+
+(deftest test-selected-daily-title-shows-normal-start-and-no-continue
+  (let [out (captured (fn [] (render-start-menu 80 24 nil true
+                                                {:level 4 :difficulty :hard :date "2026-12-11"}
+                                                (assoc daily :selected? true))))]
+    (is (str/contains? out "Daily (Normal)"))
+    (is (str/contains? out "2026-12-12 UTC #12345"))
+    (is (not (str/contains? out "Continue")))))
+
+(deftest test-daily-end-screens-show-own-best-and-level-one-retry
+  (foreach [render-end [render-death-screen render-victory-screen]]
+    (let [out (captured (fn [] (render-end 80 24 4 120 3 "cacodemons"
+                                           (assoc scores :daily (assoc daily :best {:level 10 :victory-ms 1277}))
+                                           summary)))]
+      (foreach [text ["DAILY 2026-12-12" "best level: 10" "best win: 0:01.277" "r/R Daily L1" "q quit"]]
+        (is (str/contains? out text)))
+      (is (not (str/contains? out "CAMPAIGN BESTS"))))))
+
+(deftest test-daily-screens-keep-actions-and-cursor-rows-inside-the-terminal
+  (foreach [height [22 24 30]]
+    (let [challenge (assoc daily :best {:level 10 :victory-ms 1277})
+          out       (captured (fn [] (render-start-menu 80 height nil true nil challenge)))
+          positions #php[]]
+      (is (str/contains? out "Daily best L10"))
+      (is (str/contains? out "win 0:01.277"))
+      (is (str/contains? out "settings"))
+      (php/preg_match_all "/\x1b\[([0-9]+);[0-9]+H/" out positions)
+      (foreach [row (php/aget positions 1)] (is (<= (php/intval row) height))))))
+
+(deftest test-daily-results-show-active-milliseconds-including-zero
+  (foreach [elapsed [0 1277]]
+    (let [out (captured (fn [] (render-victory-screen 80 24 4 120 10 "arena"
+                                                      (assoc scores :daily (assoc daily :active-ms elapsed)) summary)))]
+      (is (str/contains? out (if (= elapsed 0) "time:     0:00.000" "time:     0:01.277")))
+      (is (not (str/contains? out "time:     2:00"))))))
+
+(deftest test-daily-title-names-normal-difficulty
+  (is (str/contains? (captured (fn [] (render-start-menu 80 24 nil true nil daily)))
+                     "2026-12-12 UTC #12345 (Normal)")))

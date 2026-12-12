@@ -3,7 +3,7 @@
   (:require phel.string :as str)
   (:require phel-doom.core.state :refer [advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? toggle-switch])
-  (:require phel-doom.glue.controls :refer [continue-pressed? wheel-weapon-step refresh-from-keys key-states rising-edges
+  (:require phel-doom.glue.controls :refer [continue-pressed? daily-pressed? wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
   (:require phel-doom.core.physics  :refer [apply-physics tick-heartbeat tick-blood-drops tick-stamina])
   (:require phel-doom.core.engine   :refer [mark-visible-cells])
@@ -24,7 +24,7 @@
   (:require phel-doom.core.perf     :refer [target-frame-us cap-dims auto-pixel-scale auto-cal-frames])
   (:require phel-doom.core.version  :refer [version])
   (:require phel-doom.core.format   :refer [accuracy-pct run-grade])
-  (:require phel-doom.io.scores   :refer [empty-scores update-level-time! update-scores! scores-write-failed?])
+  (:require phel-doom.io.scores   :refer [empty-scores utc-date daily-best update-daily! update-level-time! update-scores! scores-write-failed?])
   (:require phel-doom.io.render   :refer [render! clear-screen
                                           read-perf-snapshot scene-rows
                                           render-start-menu render-settings!
@@ -822,6 +822,7 @@
 ;; `merge-run-stats`: accuracy counters + secrets found/total (issue #202).
 (defn- run-stat-fields [^map world]
   {:quick-loaded? (boolean (:quick-loaded? world))
+   :level-ms       (php/intval (php/round (php/* 1000 (:game-time world))))
    :shots-fired    (or (:shots-fired world) 0)
    :shots-hit      (or (:shots-hit world) 0)
    :secrets-found  (or (:secrets-found world) 0)
@@ -888,8 +889,7 @@
   (assoc (if (php/>= (:level world) num-levels)
            (result-end :victory world t-start now)
            (result-next-level world t-start now))
-         :cleared-level (:level world)
-         :level-ms (php/intval (php/round (php/* 1000 (:game-time world))))))
+         :cleared-level (:level world)))
 
 ;; =====================================================================
 ;; § Game loop (one level)
@@ -1313,6 +1313,7 @@
   "Accumulate the level totals and keep the run in practice after a quick-load."
   [carry result]
   {:campaign?     (and (:campaign? carry) (not (:quick-loaded? result)))
+   :active-ms     (+ (or (:active-ms carry) 0) (or (:level-ms result) 0))
    :fired         (php/+ (:fired carry)         (or (:shots-fired result) 0))
    :hit           (php/+ (:hit carry)           (or (:shots-hit result) 0))
    :secrets-found (php/+ (:secrets-found carry) (or (:secrets-found result) 0))
@@ -1352,13 +1353,45 @@
     (clear-screen)
     choice))
 
-(defn record-difficulty
-  "Return the difficulty to update, or nil for practice. Options belong to the session."
-  [stats options]
-  (when (and (:campaign? stats)
-             (not (or (:god? options) (:armory? options) (:full-map? options)
-                      (:demo-phase options) (:replay? options))))
+(defn- eligible-run? [stats options]
+  (and (:campaign? stats)
+       (not (or (:god? options) (:armory? options) (:full-map? options)
+                (:demo-phase options) (:replay? options)))))
+
+(defn record-difficulty [stats options]
+  (when (and (not (:daily options)) (eligible-run? stats options))
     (:difficulty options)))
+
+(defn daily-entry [stats options]
+  (when (and (= :normal (:difficulty options)) (eligible-run? stats options))
+    (:daily options)))
+
+(defn- clear-result! [outcome carry options]
+  (if (and (map? outcome) (:cleared-level outcome))
+    (let [stats (merge-run-stats carry outcome)]
+      (if (:daily options)
+        (do
+          (when (:next-level outcome)
+            (update-daily! (daily-entry stats options) (:level outcome) nil))
+          outcome)
+        (assoc outcome :split (update-level-time! (record-difficulty stats options)
+                                                  (:cleared-level outcome) (:level-ms outcome)))))
+    outcome))
+
+(defn- end-scores! [stats options result kills time difficulty]
+  (if-let [daily (:daily options)]
+    (let [entry (daily-entry stats options)
+          best  (if entry
+                  (update-daily! entry (:level result) (when (:victory result) (:active-ms stats)))
+                  (daily-best daily))]
+      {:difficulty difficulty :daily (assoc daily :best best :active-ms (:active-ms stats)) :practice? (nil? entry)})
+    (let [category (record-difficulty stats options)
+          book     (update-scores! category kills (:level result) time (:victory result))]
+      {:difficulty difficulty
+       :practice? (nil? category)
+       :bests (or (get-in book [:campaigns difficulty]) empty-scores)
+       :legacy (:legacy book)
+       :split (:split result)})))
 
 (defn- handle-end
   "Show the end screen for `end-fn` (death or victory), persist the
@@ -1372,13 +1405,7 @@
   (let [difficulty (if (valid-difficulty? (:difficulty result))
                      (:difficulty result)
                      (:difficulty options))
-        category   (record-difficulty stats options)
-        book       (update-scores! category k (:level result) t (:victory result))
-        scores     {:difficulty difficulty
-                    :practice? (nil? category)
-                    :bests (or (get-in book [:campaigns difficulty]) empty-scores)
-                    :legacy (:legacy book)
-                    :split (:split result)}
+        scores     (end-scores! stats options result k t difficulty)
         choice     (maybe-restart end-fn k t (:level result) (:level-name result)
                                   scores (run-summary stats))]
     (cond
@@ -1445,7 +1472,8 @@
    clamped. A death retry re-enters the level you died on with the
    loadout carried (`retry-loadout`); a victory restart resets to L1
    with a fresh rack (the start-level only seeds
-   the initial loop entry). `demo-phase` (nil for normal play, 1..4 for
+   the initial loop entry). Daily retries always start on level 1 with
+   the original UTC date and seed. `demo-phase` (nil for normal play, 1..4 for
    the tech-talk showcase) applies a per-phase world transform after
    build-world (see phel-doom.demo.phases/apply-phase). `max-rows` /
    `max-cols` (from --max-rows / --max-cols; -1 = unset → auto
@@ -1454,7 +1482,7 @@
    terminal: the game-loop measures the machine and pixel-doubles the
    scene when full detail can't hold a smooth framerate."
   [diff god? armory? full-map? demo-phase start-level init-seed init-settings
-   max-rows max-cols & [saved]]
+   max-rows max-cols & [saved daily]]
   (loop [level       (php/max 1 (php/min num-levels (or start-level 1)))
          lives       max-lives
          carry-kills 0
@@ -1505,14 +1533,11 @@
           ;; Tech-talk showcase: strip subsystems this phase hasn't
           ;; revealed yet. Pure world->world; no-op for normal play.
           w3d     (if demo-phase (showcase/apply-phase demo-phase w3) w3)
-          options {:difficulty (:difficulty w0) :god? god? :armory? armory?
+          options {:daily daily :difficulty (:difficulty w0) :god? god? :armory? armory?
                    :full-map? full-map? :demo-phase demo-phase :replay? (demo/replaying?)}
           entry   (if resume (adopt-loaded-world w2 w1b) w3d)
           outcome (game-loop entry max-rows max-cols)
-          result  (if (and (map? outcome) (:cleared-level outcome))
-                    (let [eligible (record-difficulty (merge-run-stats carry-stats outcome) options)]
-                      (assoc outcome :split (update-level-time! eligible (:cleared-level outcome) (:level-ms outcome))))
-                    outcome)]
+          result  (clear-result! outcome carry-stats options)]
       (cond
         (= result :quit)
         nil
@@ -1520,7 +1545,7 @@
         ;; Pause-menu Restart (#203): restart the whole run from L1 with a
         ;; fresh seed, same reset as a fresh end-screen restart.
         (= result :restart)
-        (recur 1 max-lives 0 0 (start-run-stats 1) (demo/restart-seed!) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings nil)
+        (recur 1 max-lives 0 0 (start-run-stats 1) (or (:seed daily) (demo/restart-seed!)) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings nil)
 
         (and (map? result) (:next-level result) (= :quit (intermission-loop result)))
         nil
@@ -1539,6 +1564,14 @@
                  (boolean (:show-map result))
                  (boolean (:sound-on result))
                  (or (:settings result) init-settings) nil))
+
+        (and daily (map? result) (or (:victory result) (:game-over result)))
+        (let [[k t stats] (carry-on carry-kills carry-time carry-stats result)
+              screen      (if (:victory result) victory-loop death-loop)
+              [kind]      (handle-end screen k t stats result (:seed daily) options)]
+          (when (not= kind :quit)
+            (recur 1 max-lives 0 0 (start-run-stats 1) (:seed daily) 0 #{:pistol} nil nil
+                   (restart-show-map? init-settings) true init-settings nil)))
 
         (and (map? result) (:victory result))
         (let [[k t stats]     (carry-on carry-kills carry-time carry-stats result)
@@ -1626,13 +1659,18 @@
       (str/contains? pressed "\n")
       (str/contains? pressed " ")))
 
+(defn- title-daily! [offer date]
+  (let [daily (rng/daily-challenge date version)]
+    (assoc daily :best (daily-best daily) :selected? (:selected? offer))))
+
 (defn- show-start-menu!
   "Block on the start screen until the player acts. ENTER (or
    space) starts; `s` opens settings (returning here after); `q` quits.
    Other keys are ignored so a stray arrow can't launch the run by
-   accident. C rechecks a displayed save. Return :quit or the selected session."
-  [settings0 allow-continue?]
-  (loop [settings   settings0
+   accident. C rechecks a displayed save and D starts the advertised daily."
+  [settings0 allow-continue? offer]
+  (loop [daily      (when offer (title-daily! offer (utc-date)))
+         settings   settings0
          summary    (when allow-continue? (slot-summary quick-save-slot))
          dims       [0 0]
          frame      0
@@ -1644,24 +1682,28 @@
         (let [term   (terminal-type)
               mouse? (mouse-usable? (:mouse settings) term)
               notice (start-menu-notice (if mouse? (terminal-program) "") term)]
-          (render-start-menu cols rows notice mouse? summary)))
+          (render-start-menu cols rows notice mouse? summary daily)))
       (php/usleep menu-frame-us)
-      (let [pressed (drain-keys)]
+      (let [pressed (drain-keys)
+            date    (when (and daily (or (poll-size? frame) (not= pressed ""))) (utc-date))]
         (cond
           ;; Ctrl-C must work here too: install-signal-handlers! replaces
           ;; the default terminate disposition process-wide, so a menu
           ;; that never dispatches would swallow the signal entirely and
           ;; then fire it at the first frame of the run the player starts.
           (or (str/contains? pressed "q") (interrupted?))  :quit
+          (and date (not= date (:date daily)))
+          (recur (title-daily! daily date) settings summary [rows cols] 0 [rows cols])
+          (and daily (daily-pressed? pressed))             {:settings settings :daily daily}
           (and (map? summary) (continue-pressed? pressed))
           (if-let [saved (load-game quick-save-slot)]
             {:settings settings :saved saved}
-            (recur settings :unavailable [0 0] 0 [rows cols]))
+            (recur daily settings :unavailable [0 0] 0 [rows cols]))
           ;; Returning from the settings sub-loop is a fresh entry; reset
           ;; the poll counter so the menu re-samples size eagerly.
-          (str/contains? pressed "s")                      (recur (settings-screen! settings) summary [rows cols] 0 [rows cols])
-          (start-pressed? pressed)                         {:settings settings}
-          :else                                            (recur settings summary [rows cols] (php/+ frame 1) [rows cols]))))))
+          (str/contains? pressed "s")                      (recur daily (settings-screen! settings) summary [rows cols] 0 [rows cols])
+          (start-pressed? pressed)                         {:settings settings :daily (when (:selected? daily) daily)}
+          :else                                            (recur daily settings summary [rows cols] (php/+ frame 1) [rows cols]))))))
 
 (defn- resolve-difficulty
   "Pick the run difficulty: an explicit, valid --difficulty CLI value
@@ -1701,6 +1743,12 @@
   (demo/reset-off!)
   (restore!))
 
+(defn daily-conflict [options]
+  (some (fn [key]
+          (let [value (get options key)]
+            (when (and value (not= "" value)) (str "--" (name key)))))
+        [:seed :level :difficulty :god :armory :full-map :record :demo]))
+
 (defn- run-play [ctx]
   (let [diff-raw    (cli/opt ctx "difficulty")
         seed-raw    (cli/opt ctx "seed")
@@ -1725,7 +1773,11 @@
         demo-path   (cli/opt ctx "demo")
         record?     (and record-path (not (= record-path "")))
         replay?     (and demo-path (not (= demo-path "")))
-        replay      (when replay? (demo/read-demo demo-path))
+        daily?      (cli/opt ctx "daily")
+        conflict    (daily-conflict {:seed seed-raw :level lv-raw :difficulty diff-raw
+                                     :god (cli/opt ctx "god") :armory (cli/opt ctx "armory")
+                                     :full-map (cli/opt ctx "full-map") :record record-path :demo demo-path})
+        replay      (when (and replay? (not daily?)) (demo/read-demo demo-path))
         lv          (or (:level replay) (php/max 1 (php/min num-levels (or start-level 1))))
         god?        (if replay (:god? replay) (cli/opt ctx "god"))
         armory?     (if replay (:armory? replay) (cli/opt ctx "armory"))
@@ -1736,6 +1788,9 @@
         ;; honour them before the first frame.
         settings0   (load-settings)]
     (cond
+      (and daily? conflict)
+      (do (cli/error ctx (str "--daily cannot be combined with " conflict ". Daily starts at level 1 on Normal.")) 1)
+
       (and (some? seed-raw) (nil? seed))
       (do (cli/error ctx "--seed must be an integer from 1 to 2147483646.") 1)
 
@@ -1772,14 +1827,16 @@
                 ;; goes through the start menu, which may edit + persist them.
                 (let [menu (if replay
                              {:settings settings0}
-                             (show-start-menu! settings0 (not (or start-level seed record?))))]
+                             (show-start-menu! settings0 (not (or daily? start-level seed record?))
+                                               (when-not conflict {:selected? daily?})))]
                   (if (= menu :quit)
                     {:played? false :recorded? true}
-                    (let [saved    (:saved menu)
+                    (let [daily    (:daily menu)
+                          saved    (:saved menu)
                           settings (if replay
                                      (assoc (:settings menu) :mouse (:mouse replay) :sensitivity (:sensitivity replay))
                                      (:settings menu))
-                          diff     (or (:difficulty saved) (:difficulty replay) (resolve-difficulty diff-raw settings))]
+                          diff     (or (when daily :normal) (:difficulty saved) (:difficulty replay) (resolve-difficulty diff-raw settings))]
                       (cond
                         replay  (demo/start-replay! (:seed replay) (:frames replay) (:restarts replay))
                         record? (demo/start-record! init-seed {:level lv :difficulty diff :god? god?
@@ -1792,8 +1849,8 @@
                       ;; levels + end screens). N-toggle starts/stops it mid-run.
                       (music/start-music!)
                       (run-levels diff god? armory? full-map? nil (or (:level saved) lv)
-                                  (or (:campaign-seed saved) init-seed) settings
-                                  max-rows max-cols saved)
+                                  (or (:seed daily) (:campaign-seed saved) init-seed) settings
+                                  max-rows max-cols saved daily)
                       ;; Carry the write result out of the try: reporting it in
                       ;; here would print into the alternate screen, which the
                       ;; teardown below wipes a moment later.
@@ -1861,7 +1918,10 @@
    :doc  "Start the DOOM showcase. WASD / arrow keys move + turn,
           space fires, M toggles the minimap, N toggles sound,
           P pauses, Q quits. Walk into a door to advance levels."
-   :opts [{:name    "difficulty"
+   :opts [{:name "daily"
+           :mode :none
+           :doc "Play today's offline UTC challenge from level 1 on Normal."}
+          {:name    "difficulty"
            :short   "d"
            :mode    :optional
            :doc     "easy | normal | hard | nightmare (overrides the settings-page default)"

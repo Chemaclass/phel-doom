@@ -28,6 +28,7 @@ Walk forward with `W`. At the end of the lane, turn left and walk through the ar
 | `h` / `ESC` | Open or close help. The game pauses while you read. |
 | `→` / `←` in help | Show controls and the compass guide / return to run and player details |
 | `F3` | Debug overlay |
+| `D` on the title | Start the displayed Daily challenge on Normal. |
 | `C` on the title | Continue slot 1 as practice. Enter starts fresh. |
 | `F5` / `F9` | Quick-save / quick-load (slot 1) |
 | `q` | Opens the pause menu on Quit; press again to quit |
@@ -75,16 +76,23 @@ Pistol, chaingun, chainsaw and incinerator auto-fire while held; the rest fire o
 
 ## End screen (rank + summary)
 
-The result shows **Campaign** or **Practice** and the difficulty. Start at level 1 without assists to set [campaign records](scores.md). Loading a save or retrying a later level makes the run practice. Old scores appear under **Legacy bests**.
+The regular result shows **Campaign** or **Practice** and the difficulty. Start at level 1 without assists to set [campaign records](scores.md). Loading a save or retrying a later level makes the run practice. Old scores appear under **Legacy bests**.
 
 Each campaign clear shows the level time and either `First clear` or the previous best and the difference. A negative difference means you were faster. The timer stops during pause, help and intermission. Level 10 appears on the victory screen.
 
 Death and victory show kills, time, accuracy (connecting pulls / pulls), secrets, damage taken, kills per weapon, persisted bests, and a rank S-D from `0.7*accuracy + 0.3*secrets` ([scores.md](scores.md#run-summary--grade-end-screen)).
 
-`r` restarts on a fresh map, `R` on the same map. After a death both re-enter that level with the weapons and backpack you entered it with, fresh ammo and full health. After a victory both start at L1.
+In a regular run, `r` restarts on a fresh map, `R` on the same map. After a death both re-enter that level with the weapons and backpack you entered it with, fresh ammo and full health. After a victory both start at L1.
+
+## Offline daily challenge
+
+Press `D` on the title screen, or launch with `--daily` and press Enter. The title shows the UTC date and seed. Everyone on the same game version plays the same maps from level 1 on Normal. Your saved difficulty stays unchanged.
+
+Play as often as you like. Restarting from pause or pressing `r` or `R` after a result starts level 1 again with the same seed. The title updates at UTC midnight. Once you start, the run and its retries keep the original date. Relaunch for the next challenge. Loading a save turns the attempt into practice. [Daily records](scores.md) stay separate from campaign records.
 
 ## CLI flags
 
+- `--daily` selects the daily challenge. It cannot be combined with `--seed`, `--difficulty`, `--level`, `--god`, `--armory`, `--full-map`, `--record` or `--demo`.
 - `--difficulty=easy|normal|hard|nightmare` (`-d`): overrides the settings default. Harder raises enemy speed and HP and adds ammo and heals; nightmare respawns enemies in 1-2s. See [level-system.md](level-system.md#difficulty).
 - `--level=N` (`-l`): start at level N (clamped to 1-10).
 - `--god` (`-g`): dev mode, no damage, GOD badge.

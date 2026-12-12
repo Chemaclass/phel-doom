@@ -2,7 +2,7 @@
 ;; the perf snapshot. Full-screen overlays live in io/render/screens.phel.
 (ns phel-doom.io.render.main
   (:require phel-doom.io.render.buffer :refer [buf-mk buf-set buf-get buf-push])
-  (:require phel-doom.io.render.palette :refer [enemy-head enemy-body sprite-shadow heart-shade heart-shade-bright heart-glyph heart-glyph-bright armor-shade armor-shade-bright armor-glyph armor-glyph-bright armor-shard-shade armor-shard-shade-bright armor-shard-glyph armor-shard-glyph-bright ammo-shade ammo-shade-bright ammo-glyph ammo-glyph-bright berserk-shade berserk-shade-bright berserk-glyph berserk-glyph-bright invuln-shade invuln-shade-bright invuln-glyph invuln-glyph-bright soulsphere-shade soulsphere-shade-bright soulsphere-glyph soulsphere-glyph-bright backpack-shade backpack-shade-bright backpack-glyph backpack-glyph-bright shotgun-pickup-shade shotgun-pickup-bright shotgun-pickup-glyph shotgun-pickup-glyph-bright chaingun-pickup-shade chaingun-pickup-bright chaingun-pickup-glyph chaingun-pickup-glyph-bright bfg-pickup-shade bfg-pickup-bright bfg-pickup-glyph bfg-pickup-glyph-bright incinerator-pickup-shade incinerator-pickup-bright incinerator-pickup-glyph incinerator-pickup-glyph-bright rocket-pickup-shade rocket-pickup-bright rocket-pickup-glyph rocket-pickup-glyph-bright keycard-blue-shade keycard-blue-bright keycard-blue-glyph keycard-blue-glyph-bright keycard-red-shade keycard-red-bright keycard-red-glyph keycard-red-glyph-bright keycard-yellow-shade keycard-yellow-bright keycard-yellow-glyph keycard-yellow-glyph-bright shade-table shade-code-table shade-table-blood shade-code-table-blood theme-floor-code])
+  (:require phel-doom.io.render.palette :refer [enemy-head enemy-body sprite-shadow heart-shade heart-shade-bright heart-glyph heart-glyph-bright armor-shade armor-shade-bright armor-glyph armor-glyph-bright armor-shard-shade armor-shard-shade-bright armor-shard-glyph armor-shard-glyph-bright ammo-shade ammo-shade-bright ammo-glyph ammo-glyph-bright berserk-shade berserk-shade-bright berserk-glyph berserk-glyph-bright invuln-shade invuln-shade-bright invuln-glyph invuln-glyph-bright soulsphere-shade soulsphere-shade-bright soulsphere-glyph soulsphere-glyph-bright backpack-shade backpack-shade-bright backpack-glyph backpack-glyph-bright shotgun-pickup-shade shotgun-pickup-bright shotgun-pickup-glyph shotgun-pickup-glyph-bright chaingun-pickup-shade chaingun-pickup-bright chaingun-pickup-glyph chaingun-pickup-glyph-bright bfg-pickup-shade bfg-pickup-bright bfg-pickup-glyph bfg-pickup-glyph-bright incinerator-pickup-shade incinerator-pickup-bright incinerator-pickup-glyph incinerator-pickup-glyph-bright rocket-pickup-shade rocket-pickup-bright rocket-pickup-glyph rocket-pickup-glyph-bright keycard-blue-shade keycard-blue-bright keycard-blue-glyph keycard-blue-glyph-bright keycard-red-shade keycard-red-bright keycard-red-glyph keycard-red-glyph-bright keycard-yellow-shade keycard-yellow-bright keycard-yellow-glyph keycard-yellow-glyph-bright shade-table shade-code-table shade-table-blood shade-code-table-blood theme-floor-code wall-patterns])
   (:require phel-doom.io.render.frame-math :refer [enemy-shade-string enemy-textured-shade-string boss-col-paint aggro-distance enemy-aggro-head-string build-horizon-gradient build-themed-gradient build-themed-gradient-codes tex-fade-table tex-fade-tc bg-cell-cache halfblock halfblock-tc paint-bg quadblock build-sky-halfblock build-sky-codes-sub seam-darken-16 seam-darken-8 seam-darken-5 seam-shade! collect-enemy-projs collect-enemy-projs-pd layout pulse visuals-for-type enemy-front-visible-at?])
   (:require phel-doom.io.render.wall-texture-data :refer [wall-tex])
   (:require phel-doom.io.render.enemy-sprite :refer [half-mip sprite-for-type-lod sprite-fade sprite-fade-index sprite-col-x sprite-subcol-x enemy-sprite-cell enemy-sprite-quad])
@@ -44,7 +44,7 @@
          (fn [snap] (if (nil? snap) {:cast-ms ms} (assoc snap :cast-ms ms)))))
 
 ;; =====================================================================
-;; § Wall texture (baked Freedoom WALL70_2)
+;; § Wall textures
 ;; =====================================================================
 
 (def wall-tex-px
@@ -58,27 +58,30 @@
    from a literal, so a mipped column indexes its own smaller array."
   64)
 
-(def wall-tex-mips
-  "Box-filtered wall texture at 32, 16 and 8 (#462), keyed by edge
-   length, with the native 64 alongside so a caller looks any level up
-   the same way.
-
-   A far wall projects a few screen rows out of 64 texels, so it point-
-   samples a different texel per frame as the player moves: that is the
-   speckle on distant stone. Pre-filtering to a size that matches the
-   projected height replaces the sampling noise with an average - the
-   same reason `sprite-mips` exists for billboards.
-
-   Reuses `half-mip` from the sprite path: the wall texture is fully
-   opaque, so its min-opaque rule never fires and it is a plain 2x2 box
-   filter. Built once at load; 64+32+16+8 squared is ~5.4K texels."
-  (let [m32 (half-mip {:w wall-tex-size :h wall-tex-size :px wall-tex-px})
+(defn- texture-mips [pixels]
+  (let [m32 (half-mip {:w wall-tex-size :h wall-tex-size :px pixels})
         m16 (half-mip m32)
         m8  (half-mip m16)]
-    {64 wall-tex-px
-     32 (:px m32)
-     16 (:px m16)
-     8  (:px m8)}))
+    {64 pixels 32 (:px m32) 16 (:px m16) 8 (:px m8)}))
+
+(def wall-tex-mips
+  "Base stone at native size and three box-filtered sizes, keyed by edge length."
+  (texture-mips wall-tex-px))
+
+(defn- pattern-mips [rows]
+  (let [pixels (php/array)
+        size   wall-tex-size]
+    (dotimes [v size]
+      (let [row (get rows (php/intdiv v 4))]
+        (dotimes [u size]
+          (let [tone  (php/intval (php/aget row (php/intdiv u 4)))
+                ;; A little grain within each 4x4 patch, independent of the game RNG.
+                fleck (php/% (php/crc32 (php/. v "," u)) 8)
+                grain (cond (php/=== fleck 0) -1 (php/=== fleck 1) 1 :else 0)]
+            (php/apush pixels (php/+ 234 (php/* 2 tone) grain))))))
+    (texture-mips pixels)))
+
+(def- themed-wall-mips (update-vals wall-patterns pattern-mips))
 
 (defn wall-mip-size
   "Edge length of the wall-texture level to sample for a wall whose
@@ -131,17 +134,8 @@
     a))
 
 (def floor-tex-mips
-  "Box-filtered floor texture at 32, 16 and 8 (#462), keyed by edge
-   length, with the native 64 alongside - the floor twin of
-   `wall-tex-mips`, built from the contrast-softened `floor-tex-px` so
-   each level keeps the soften semantics rather than re-deriving them."
-  (let [m32 (half-mip {:w wall-tex-size :h wall-tex-size :px floor-tex-px})
-        m16 (half-mip m32)
-        m8  (half-mip m16)]
-    {64 floor-tex-px
-     32 (:px m32)
-     16 (:px m16)
-     8  (:px m8)}))
+  "Box-filtered floor sizes always come from softened base stone."
+  (texture-mips floor-tex-px))
 
 (defn floor-mip-size
   "Edge length of the floor-texture level to sample at perpendicular
@@ -405,7 +399,7 @@
    keep the same names it used previously.
 
    `cast`       ray-cast outputs {:dists :hits :sides}
-   `palette`    {:stbl :ctbl :door-shade-now :door-code-now
+   `palette`    {:stbl :ctbl :wall-mips :door-shade-now :door-code-now
                  :door-tex-boost
                  :boss-door-shade-now :boss-door-code-now :boss-unlocked?
                  :sky-code-grad :floor-code-grad
@@ -426,7 +420,7 @@
                 split. pr=0 keeps the shading byte-identical."
   [vw vh haze-shift cast palette blood-cols ^float pd & [pr-arg light-grid gw texmip? subrows]]
   (let [{:keys [dists hits sides wallxs hxs hys]}                      cast
-        {:keys [stbl ctbl door-shade-now door-code-now
+        {:keys [stbl ctbl wall-mips door-shade-now door-code-now
                 door-tex-boost
                 boss-door-shade-now boss-door-code-now boss-unlocked?
                 sky-code-grad floor-code-grad
@@ -444,7 +438,7 @@
         ;; the texture, or -1 to mark a cell that is NOT textured (boss
         ;; door or a blood-band column — those keep the flat `normal`
         ;; shade so the red wash / nav glyphs stay clean). `tex-px` is
-        ;; the texel array the column samples: the stone wall texture,
+        ;; the texel array the column samples: the themed wall texture,
         ;; or the amber door texture on door columns.
         tex-u                                                          (buf-mk)
         tex-level                                                      (buf-mk)
@@ -603,14 +597,14 @@
                 (buf-set bot-edge   col (php/. "\e[48;5;" flr-edge-c ";38;5;" edge-code "m▀"))
                 (buf-set top-shadow col shd-bg)
                 (buf-set bot-shadow col shd-bg)
-                ;; Plain stone walls get the baked texture (unless blood
+                ;; Plain walls get the theme texture (unless blood
                 ;; is washing this column - then the flat red `normal`
                 ;; reads cleaner than a tinted texture). `idx` doubles as
                 ;; the texture fog level so depth + EW side-shading match
                 ;; the flat path exactly.
                 (when (not blood?)
                   ;; Secret walls carry a half-tile texture offset (#469):
-                  ;; the stone pattern runs out of alignment with the
+                  ;; the wall pattern runs out of alignment with the
                   ;; walls beside them, which is Doom's own tell. Visible
                   ;; when you look for it, invisible when you do not, and
                   ;; it changes nothing about the cast or the collision -
@@ -625,7 +619,7 @@
                                                 tsz))
                   (buf-set tex-level col idx)
                   (buf-set tex-sz    col tsz)
-                  (buf-set tex-px    col (get wall-tex-mips tsz))))))
+                  (buf-set tex-px    col (get wall-mips tsz))))))
           (recur (php/+ col 1)))))
     {:tops tops :bots bots :normal normal
      :top-edge top-edge :bot-edge bot-edge
@@ -1671,7 +1665,8 @@
         ;; is resolved from the level's :theme and threaded into the
         ;; memoized gradient bundle (rebaked only on level change).
         stbl                               shade-table
-        floor-base                         (theme-floor-code (:theme world))
+        theme                              (:theme world)
+        floor-base                         (theme-floor-code theme)
         ;; Sky/floor gradients (+ blood + code twins) PLUS the sub-row
         ;; sky codes and the four floor-cast tables are all memoized in
         ;; one bundle (see frame-gradients): every one of
@@ -1929,6 +1924,7 @@
                              {:dists dists :hits hits :sides sides :wallxs wallxs
                               :hxs hxs :hys hys}
                              {:stbl stbl :ctbl ctbl
+                              :wall-mips (get themed-wall-mips theme wall-tex-mips)
                               :linux-console? linux-console?
                               :door-shade-now door-shade-now
                               :door-code-now  door-code-now

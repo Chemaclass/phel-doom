@@ -1,7 +1,8 @@
 (ns phel-doom-tests.io.savegame-test
   (:require phel.test :refer [deftest is])
-  (:require phel-doom.core.state :refer [new-world new-player with-enemies tick-shutters])
+  (:require phel-doom.core.state :refer [new-world new-player with-enemies tick-shutters rebuild-pgrid])
   (:require phel-doom.core.level :refer [build-world])
+  (:require phel-doom.core.map :refer [toggle-switch])
   (:require phel-doom.commands.play :refer [tick-world])
   (:require phel-doom.io.savegame :as savegame)
   (:require phel-doom.io.savegame :refer [encode decode world->savestring savestring->world save-version]))
@@ -248,3 +249,23 @@
       (is (nil? (savestring->world (world->savestring (assoc-in world [:shutters key] value))))))
     (is (some? (savestring->world (world->savestring world))))
     (is (some? (savestring->world (world->savestring (dissoc world :shutters)))))))
+
+(deftest test-final-arena-authored-lamps-survive-rebuild-and-save
+  (let [world    (build-world 10 5)
+        lamps    [[8 12] [3 15] [16 15]]
+        switched (rebuild-pgrid (assoc world :grid (toggle-switch (:grid world) (:switches world) 3 14)))
+        restored (savestring->world (world->savestring switched))]
+    (is (= lamps (:lamps world)))
+    (is (= lamps (:lamps switched)))
+    (is (not= (get-in (:grid world) [10 7]) (get-in (:grid switched) [10 7])))
+    (is (php/=== (:light-grid world) (:light-grid switched)))
+    (is (= lamps (:lamps restored)))
+    (is (php/=== (:light-grid switched) (:light-grid restored)))))
+
+(deftest test-load-rejects-malformed-authored-lamps
+  (let [world (build-world 10 5)]
+    (foreach [lamps ["nope" 42 [[-1 1]] [[(:width world) 1]] [[1 -1]] [[1 (:height world)]] [[1.5 2]] [[1]] [[1 2 3]] [["1" 2]]]]
+      (is (= nil (savestring->world (world->savestring (assoc world :lamps lamps))))
+          (str "reject malformed lamps " lamps)))
+    (is (some? (savestring->world (world->savestring (assoc world :lamps [])))))
+    (is (some? (savestring->world (world->savestring (dissoc world :lamps)))))))

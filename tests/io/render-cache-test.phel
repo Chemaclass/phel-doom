@@ -1,7 +1,8 @@
 (ns phel-doom-tests.io.render-cache-test
   (:require phel.test :refer [deftest is])
   (:require phel.string :as str)
-  (:require phel-doom.core.level :refer [build-world])
+  (:require phel-doom.core.level :refer [build-world config-for])
+  (:require phel-doom.core.map :refer [parse-layout cell-switch-off cell-switch-on cell-door-boss])
   (:require phel-doom.core.engine :refer [mark-visible-cells])
   (:require phel-doom.core.state :refer [rebuild-pgrid new-world new-player])
   (:require phel-doom.core.rng :as rng)
@@ -109,6 +110,43 @@
   (is (= (frame->string world (assoc stats :light true) 120 30)
          (frame->string world (assoc stats :light true) 120 30))
       "lit render stays deterministic"))
+
+(defn- arena-row [grid x y held light? row]
+  (let [player (new-player x y (php/* -0.5 php/M_PI))
+        room   (assoc (new-world grid player (:lamps (config-for 10)))
+                      :hide-weapon? true :door-lock :boss :held-keys held)
+        opts   (assoc stats :level 10 :light light? :lives 10 :max-lives 10 :subpixel false)]
+    (php/aget (php/explode "\n" (frame->string room opts 80 24)) row)))
+
+(defn- centre-background [row]
+  (let [runs #php[]]
+    (php/preg_match_all "/\\x1b\\[48;5;([0-9]+)[0-9;]*m([^\\x1b]+)/u" row runs php/PREG_SET_ORDER)
+    (loop [i 0 col 0]
+      (when (php/< i (php/count runs))
+        (let [run (php/aget runs i)
+              end (php/+ col (php/mb_strlen (php/aget run 2)))]
+          (if (php/> end 40)
+            (php/intval (php/aget run 1))
+            (recur (php/+ i 1) end)))))))
+
+(deftest test-arena-light-brightens-the-landmark-and-darkens-the-recess
+  ;; The two south-facing walls at y=11 have the same texture and distance.
+  (let [grid  (:grid (parse-layout (:layout (config-for 10))))
+        shade (fn [x light?] (centre-background (arena-row grid x 16.5 #{} light? 9)))
+        unlit (shade 8.5 false)]
+    (is (= unlit (shade 12.5 false)))
+    (is (< 231 (shade 12.5 true) unlit (shade 8.5 true) 256))))
+
+(deftest test-arena-switches-and-exit-keep-their-colours-under-room-light
+  (let [grid (:grid (parse-layout (:layout (config-for 10))))]
+    (foreach [[cell held mark] [[cell-switch-off #{} "\e[48;5;23;38;5;51mT"]
+                                [cell-switch-on #{} "\e[48;5;58;38;5;226mT"]
+                                [cell-door-boss #{} "\e[48;5;124;38;5;226;1m▌"]
+                                [cell-door-boss #{:boss} "\e[48;5;214m"]]]
+      (let [face (assoc-in grid [14 3] cell)
+            row  (arena-row face 3.5 15.5 held false 10)]
+        (is (str/contains? row mark))
+        (is (= row (arena-row face 3.5 15.5 held true 10)))))))
 
 (deftest test-room-light-on-px2-renders-without-error
   ;; Regression guard: px2 must thread hxs/hys through compact-cast-2, else

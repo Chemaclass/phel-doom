@@ -11,6 +11,8 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Added
 
+- Follow a mysterious bell through ten short lines in the campaign's opening banners.
+
 - Each level theme has its own wall pattern, from vented steel panels to cracked rock in the final arena.
 
 - Hear a low hum in quiet steel rooms and a dripping sound in moss rooms.

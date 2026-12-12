@@ -90,6 +90,12 @@ Walls and sky index a 24-step grayscale `shade-table`, so stone stays neutral an
 - **Weapon-fire extralight (#413),** the stand-in for a muzzle point-light (epic #408): `frame->string` subtracts `combat/fire-extralight` from `haze-shift`. It is `muzzle-extralight-steps` (4) during the first `muzzle-flash-fraction` (0.25) of `fire-anim`, else 0. The net shift can go negative, so `idx` clamps at 23 too: without that clamp the index runs past the table and the frame breaks. The pain flash short-circuits `frame->string`, so the two never meet.
 - **Doors** skip room light and haze (see [Textured doors](#textured-doors)).
 
+## Opening banner
+
+`paint-intro-splash` centres the level name and the colour-coded objective. During the same 1.5 seconds, campaign levels show a quieter story line below the objective. All ten lines fit at 80x24.
+
+The story needs ten scene rows and enough columns for its text, eight spaces and two border cells. Resizing below either limit hides the line. The renderer draws the banner over the weapon and other gameplay overlays so the objective stays visible on short screens. Pause and help menus still appear on top.
+
 ## Sky and floor gradients
 
 Per-row shade by distance from the horizon: darkest at the horizon, brightest overhead and underfoot. `build-horizon-gradient` (sky) and `build-themed-gradient` (floor, faint odd-row stripe) bake paint strings; their code twins feed the seam mixer and edge cells.

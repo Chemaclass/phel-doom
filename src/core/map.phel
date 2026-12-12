@@ -44,13 +44,7 @@
   9)
 
 (def cell-secret
-  "Secret wall: looks and casts like a normal wall (raycaster treats
-   it as solid, `wall?` returns true) but `passable?` returns false
-   until the player triggers `reveal-secret` by bumping into it with
-   the action key held. Reveal swaps the cell to `cell-floor` so the
-   passage opens. Hand-authored in a `:layout` (L10), or seeded by
-   `seed-secrets` on levels with no `:layout` and no lock
-   (L1, L9)."
+  "A solid wall until F opens the cell and reveals the stash."
   6)
 
 (def cell-switch-off
@@ -291,33 +285,29 @@
            (and (= cell-floor (cell grid x (php/- y 1)))
                 (= cell-floor (cell grid x (php/+ y 1)))))))
 
+(defn- touches? [grid x y kind]
+  (or (= kind (cell grid (dec x) y))
+      (= kind (cell grid (inc x) y))
+      (= kind (cell grid x (dec y)))
+      (= kind (cell grid x (inc y)))))
+
 (defn seed-secrets
-  "Convert up to `n` divider walls (see `divider-wall?`) into
-   `cell-secret`, turning them into bump-reachable secret passages
-   where the reward stash drops on reveal (level/place-secret-reward).
-   Deterministic top-left-first scan so it's testable; with procgen
-   the grid itself varies per seed, so secret spots still differ run
-   to run. Skips the border, never converts a cell adjacent to an
-   already-placed secret (so reveals stay distinct). Returns the grid,
-   possibly fewer than `n` if too few walls qualify."
+  "Prefer divider shortcuts. If no divider fits, mark one alcove beside the floor."
   [grid ^int n]
-  (let [h (count grid)
-        w (count (first grid))]
-    (loop [y 1 g grid placed 0]
-      (if (or (php/>= placed n) (php/>= y (php/- h 1)))
-        g
-        (let [[g' placed']
-              (loop [x 1 gg g p placed]
-                (if (or (php/>= p n) (php/>= x (php/- w 1)))
-                  [gg p]
-                  (if (and (divider-wall? gg x y)
-                           ;; keep secrets non-adjacent so each reveal
-                           ;; opens a separate spot
-                           (not (= cell-secret (cell gg (php/- x 1) y)))
-                           (not (= cell-secret (cell gg x (php/- y 1)))))
-                    (recur (php/+ x 1) (assoc-in gg [y x] cell-secret) (php/+ p 1))
-                    (recur (php/+ x 1) gg p))))]
-          (recur (php/+ y 1) g' placed'))))))
+  (let [bottom (dec (count grid))
+        right  (dec (count (first grid)))]
+    (loop [x 1 y 1 g grid placed 0 alcove? false]
+      (cond
+        (>= placed n) g
+        (>= y bottom) (if (or alcove? (pos? placed)) g (recur 1 1 g 0 true))
+        (>= x right) (recur 1 (inc y) g placed alcove?)
+        (and (if alcove?
+               (and (= cell-wall (cell g x y)) (touches? g x y cell-floor))
+               (divider-wall? g x y))
+             (not (touches? g x y cell-secret)))
+        (let [hidden (assoc-in g [y x] cell-secret)]
+          (if alcove? hidden (recur (inc x) y hidden (inc placed) false)))
+        :else (recur (inc x) y g placed alcove?)))))
 
 (defn ^:pure missing-key-for
   "Lock colour kw that's blocking the player at (x, y), or nil. Used
@@ -499,18 +489,6 @@
         (recur (php/+ i 1))))
     pg))
 
-(defn random-grid
-  "Build a w×h grid with a solid border and `n-blocks` random 1×1–2×2
-   wall blobs. Caller controls the wall count so changing the map size
-   doesn't drag obstacle density with it."
-  [w h n-blocks]
-  (let [base (vec (concat
-                   [(border-row w)]
-                   (map (fn [_] (interior-row w)) (range 0 (- h 2)))
-                   [(border-row w)]))
-        pg   (scatter-blobs base w h n-blocks)]
-    (php->grid pg w h)))
-
 (defn- seal-pockets
   "Flood the floor reachable from (sx, sy); any floor cell NOT reached gets
    walled off, so the remaining floor is ONE connected region. Keeps every
@@ -552,6 +530,16 @@
         pg  (scatter-blobs grid w (or yard-height h) n)
         _   (php/aset pg (php/+ (php/* spy w) spx) cell-floor)]
     (seal-pockets (php->grid pg w h) spx spy)))
+
+(defn random-grid
+  "Build a bordered room and seal disconnected pockets before choosing a spawn."
+  [w h n-blocks]
+  (let [base (vec (concat
+                   [(border-row w)]
+                   (map (fn [_] (interior-row w)) (range 0 (- h 2)))
+                   [(border-row w)]))]
+    ;; Scatter leaves the first interior row clear.
+    (scatter-walls base [1 1] n-blocks)))
 
 (defn random-spawn
   "Return [x y] floats at the centre of a random open cell. The

@@ -20,7 +20,7 @@
   (:require phel-doom.io.demo     :as demo)
   (:require phel-doom.demo.phases :as showcase)
   (:require phel-doom.core.rng    :as rng)
-  (:require phel-doom.core.level    :refer [build-world num-levels place-secret-reward])
+  (:require phel-doom.core.level    :refer [build-campaign-world num-levels place-secret-reward])
   (:require phel-doom.core.perf     :refer [target-frame-us cap-dims auto-pixel-scale auto-cal-frames])
   (:require phel-doom.core.version  :refer [version])
   (:require phel-doom.core.format   :refer [accuracy-pct run-grade])
@@ -338,7 +338,7 @@
    leaves the pause/settings page (resume or quit) so edits are never
    lost; volumes were already applied live."
   [^map world]
-  (save-settings! (:settings world)))
+  (when-not (demo/replaying?) (save-settings! (:settings world))))
 
 (defn- boss-down?
   "True on a boss-locked level once the cyberdemon is dead — combat
@@ -665,6 +665,7 @@
      :god?         (boolean (:god? world))
      :help?        (boolean (:help? world))
      :help-page    (:help-page world)
+     :campaign-seed (:campaign-seed world)
      :held-keys      (or (:held-keys world) #{})
      :door-lock      (:door-lock world)
      :secrets-total  (or (:secrets-total world) 0)
@@ -806,7 +807,8 @@
    :secrets-found  (or (:secrets-found world) 0)
    :secrets-total  (or (:secrets-total world) 0)
    :damage-taken   (or (:damage-taken world) 0)
-   :kills-by-weapon (or (:kills-by-weapon world) {})})
+   :kills-by-weapon (or (:kills-by-weapon world) {})
+   :campaign-seed (:campaign-seed world)})
 
 (defn- result-end
   "Terminal per-level result map for a run that has ended. `flag` is
@@ -1021,6 +1023,7 @@
            ;; camera never spins before a real report). Threaded like
            ;; prev-keys.
            prev-mpos  nil
+           input-size nil
            ;; Frame counter + last raw terminal [trows tcols], threaded so
            ;; the per-frame `stty size` fork only runs on poll frames
            ;; (issue #280); other frames reuse the last dims. Named
@@ -1065,7 +1068,8 @@
               ;; replay — the recorder taps the stream / the player
               ;; feeds recorded frames (issue #64). A replay that runs
               ;; out of frames sets `:end?` and the cond below quits.
-                frame     (demo/resolve-frame! live-keys live-ms)
+                frame     (demo/resolve-frame! live-keys live-ms (when (demo/recording?) [rows cols]))
+                size      (or (:size frame) [rows cols])
                 pressed   (or (:keys frame) "")
                 ms        (or (:ms frame) live-ms)
                 now-keys  (key-states pressed)
@@ -1086,12 +1090,13 @@
                 ;; edge band need; `(ms / 1000.0)` is this frame's dt in
                 ;; seconds, so the edge-pan rate (per-second) stays frame-
                 ;; rate independent at any cap.
-                mouse-on? (mouse-usable? (:mouse (:settings world)) (terminal-type))
-                mpos      (if (not= [rows cols] dims) nil prev-mpos)
+                mouse-on? (if (demo/replaying?) (:mouse (:settings world))
+                              (mouse-usable? (:mouse (:settings world)) (terminal-type)))
+                mpos      (if (= size input-size) prev-mpos nil)
                 look      (mouse-aim pressed mpos
                                      (mouse-sensitivity (:settings world))
                                      (php// ms 1000.0)
-                                     [rows cols])
+                                     size)
                 ;; Wheel ticks are weapon steps (#464): the same drained
                 ;; byte string, read for scroll reports the aim path
                 ;; deliberately ignores. Brackets already arrive as edges.
@@ -1123,8 +1128,8 @@
               ;; reservation as draw-frame's frame-stats, so the hit check and
               ;; the draw agree.
               (let [scened   (assoc world
-                                    :scene-rows (scene-rows rows {:debug? (:debug? world)})
-                                    :scene-cols cols)
+                                    :scene-rows (scene-rows (get size 0) {:debug? (:debug? world)})
+                                    :scene-cols (get size 1))
                     ;; Crosshair fixed dead-centre (#324 mouselook): the
                     ;; reticle is always centred (reset-reticle's nil
                     ;; sentinel), so the hitscan fires dead ahead and the `+`
@@ -1204,6 +1209,7 @@
                                                              cal'
                                                              drawn'
                                                              (:pos look)
+                                                             size
                                                              (php/+ poll-frame 1)
                                                              [trows tcols]))))))))))
 
@@ -1228,7 +1234,8 @@
       (when (menu-redraw? frame dims [rows cols] nil nil)
         (render-fn cols rows))
       (php/usleep menu-frame-us)
-      (let [pressed (drain-keys)]
+      (let [choice  (demo/resolve-frame! (drain-keys) 0)
+            pressed (or (:keys choice) "q")]
         (cond
           (or (str/contains? pressed "q") (interrupted?)) :quit
           (str/contains? pressed "R")                     :restart-same
@@ -1398,8 +1405,8 @@
     :fired 0 :hit 0 :secrets-found 0 :secrets-total 0 :dmg 0 :kbw {}}))
 
 (defn- run-levels
-  "Outer loop driving one full run. Each iteration captures a fresh
-   PRNG seed before calling build-world so the player can replay the
+  "Outer loop driving one full run. One campaign root determines each
+   level seed so the player can replay the
    SAME map sequence by hitting R on an end screen (fresh seed = lower
    r, same seed = capital R). Lives + kills + time carry across
    levels. Eligible deaths and victories update the campaign records.
@@ -1450,8 +1457,7 @@
          ;; Live settings map carried across levels so the options page
          ;; reflects mid-run edits; restarts reset to the loaded value.
          settings    init-settings]
-    (rng/seed! seed)
-    (let [w0      (build-world level lives bp-level diff owned)
+    (let [w0      (build-campaign-world seed level lives bp-level diff owned)
           ;; God mode + carried user toggles + weapon ammo are
           ;; overlaid on the freshly-built world so build-world
           ;; stays purely about the level itself.
@@ -1485,7 +1491,7 @@
         ;; Pause-menu Restart (#203): restart the whole run from L1 with a
         ;; fresh seed, same reset as a fresh end-screen restart.
         (= result :restart)
-        (recur 1 max-lives 0 0 (start-run-stats 1) (rng/fresh-seed) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
+        (recur 1 max-lives 0 0 (start-run-stats 1) (demo/restart-seed!) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
 
         (and (map? result) (:next-level result) (= :quit (intermission-loop result)))
         nil
@@ -1496,7 +1502,7 @@
         ;; counts as a breather, the pool refills to max via new-world.
         ;; Lives, weapons, mag/reserve and player toggles do carry.
         (let [[k t stats] (carry-on carry-kills carry-time carry-stats result)]
-          (recur (:level result) (:lives result) k t stats (rng/next-raw!)
+          (recur (:level result) (:lives result) k t stats (or (:campaign-seed result) seed)
                  (backpack-level result)
                  (or (:owned-weapons result) #{:pistol})
                  (or (:weapon result) :pistol)
@@ -1507,15 +1513,15 @@
 
         (and (map? result) (:victory result))
         (let [[k t stats]     (carry-on carry-kills carry-time carry-stats result)
-              [kind new-seed] (handle-end victory-loop k t stats result seed options)]
+              [kind new-seed] (handle-end victory-loop k t stats result (or (:campaign-seed result) seed) options)]
           (cond
-            (= kind :fresh) (recur 1 max-lives 0 0 (start-run-stats 1) (rng/fresh-seed) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
+            (= kind :fresh) (recur 1 max-lives 0 0 (start-run-stats 1) (demo/restart-seed!) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
             (= kind :same)  (recur 1 max-lives 0 0 (start-run-stats 1) new-seed 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
             :else           nil))
 
         (and (map? result) (:game-over result))
         (let [[k t stats]     (carry-on carry-kills carry-time carry-stats result)
-              [kind new-seed] (handle-end death-loop k t stats result seed options)
+              [kind new-seed] (handle-end death-loop k t stats result (or (:campaign-seed result) seed) options)
               died-on         (or (:level result) 1)
               ;; The rack survives the death screen (#453); the ammo does
               ;; not - a nil weapon-state means build-world seeds fresh
@@ -1527,7 +1533,7 @@
               retry-stats     (start-run-stats died-on kit)]
           (cond
             ;; r: try the level you died on again with a fresh map.
-            (= kind :fresh) (recur died-on max-lives 0 0 retry-stats (rng/fresh-seed) (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings)
+            (= kind :fresh) (recur died-on max-lives 0 0 retry-stats (demo/restart-seed!) (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings)
             ;; R: replay the exact level you died on (same seed + same
             ;; level number reproduces identical geometry + enemies).
             (= kind :same)  (recur died-on max-lives 0 0 retry-stats new-seed (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings)
@@ -1662,12 +1668,11 @@
 
 (defn- run-play [ctx]
   (let [diff-raw    (cli/opt ctx "difficulty")
-        god?        (cli/opt ctx "god")
-        armory?     (cli/opt ctx "armory")
-        full-map?   (cli/opt ctx "full-map")
+        seed-raw    (cli/opt ctx "seed")
+        seed        (rng/parse-seed seed-raw)
         lv-raw      (cli/opt ctx "level")
         ;; CLI gives strings; coerce to int. nil / empty → nil → L1.
-        lv          (cond
+        start-level (cond
                       (nil? lv-raw) nil
                       (= lv-raw "") nil
                       :else         (php/intval lv-raw))
@@ -1686,20 +1691,29 @@
         record?     (and record-path (not (= record-path "")))
         replay?     (and demo-path (not (= demo-path "")))
         replay      (when replay? (demo/read-demo demo-path))
-        ;; Replay reproduces the recorded seed; record / normal start
-        ;; from a fresh seed (recorded so the run can be replayed).
-        init-seed   (if replay (:seed replay) (rng/fresh-seed))
+        lv          (or (:level replay) (php/max 1 (php/min num-levels (or start-level 1))))
+        god?        (if replay (:god? replay) (cli/opt ctx "god"))
+        armory?     (if replay (:armory? replay) (cli/opt ctx "armory"))
+        full-map?   (if replay (:full-map? replay) (cli/opt ctx "full-map"))
+        init-seed   (or (:seed replay) seed (rng/fresh-seed))
         ;; Persisted settings (volumes + minimap / difficulty defaults).
         ;; Apply the volumes up front so the start menu + OST loop
         ;; honour them before the first frame.
         settings0   (load-settings)]
-    (if (and replay? (nil? replay))
-      ;; --demo names a file we cannot replay. Starting a normal
-      ;; interactive run instead would silently give the player something
-      ;; they did not ask for, and there is no useful degraded behaviour.
+    (cond
+      (and (some? seed-raw) (nil? seed))
+      (do (cli/error ctx "--seed must be an integer from 1 to 2147483646.") 1)
+
+      (and replay? (or seed record?))
+      (do (cli/error ctx "--demo cannot be combined with --seed or --record.") 1)
+
+      (and replay? (nil? replay))
       (do (cli/error ctx (str "Cannot replay demo: " demo-path
-                              " (missing, unreadable, or not a demo file)"))
+                              " (missing, invalid or incompatible with v" version
+                              ", recording format " demo/demo-version ")"))
           1)
+
+      :else
       (do
         ;; init-input! after loading settings so the Mouse setting (#246)
         ;; gates the xterm mouse-reporting escapes: off = the terminal never
@@ -1713,10 +1727,6 @@
         (install-resize-handler!)
         (init-input! (mouse-usable? (:mouse settings0) (terminal-type)))
         (apply-audio-settings! settings0)
-        (cond
-          replay  (demo/start-replay! (:seed replay) (:frames replay))
-          record? (demo/start-record! init-seed)
-          :else   (demo/reset-off!))
         (let [outcome
               ;; Raw mode, the alternate screen, the hidden cursor and mouse
               ;; capture are process-global: without the finally, a throw
@@ -1728,8 +1738,17 @@
                 (let [menu (if replay settings0 (show-start-menu! settings0))]
                   (if (= menu :quit)
                     {:played? false :recorded? true}
-                    (let [settings menu
-                          diff     (resolve-difficulty diff-raw settings)]
+                    (let [settings (if replay
+                                     (assoc menu :mouse (:mouse replay) :sensitivity (:sensitivity replay))
+                                     menu)
+                          diff     (or (:difficulty replay) (resolve-difficulty diff-raw settings))]
+                      (cond
+                        replay  (demo/start-replay! (:seed replay) (:frames replay) (:restarts replay))
+                        record? (demo/start-record! init-seed {:level lv :difficulty diff :god? god?
+                                                               :mouse (mouse-usable? (:mouse settings) (terminal-type))
+                                                               :sensitivity (:sensitivity settings)
+                                                               :armory? armory? :full-map? full-map?})
+                        :else   (demo/reset-off!))
                       (clear-screen)
                       ;; OST loop runs for the whole gameplay session (across
                       ;; levels + end screens). N-toggle starts/stops it mid-run.
@@ -1825,6 +1844,9 @@
            :mode    :optional
            :doc     "Start at level N (1..num-levels). Clamped. Pairs naturally with --god to drop straight into a boss room for testing."
            :default ""}
+          {:name    "seed"
+           :mode    :required
+           :doc     "Replay a campaign layout by seed (1..2147483646). Press H to see the seed."}
           {:name    "record"
            :mode    :optional
            :doc     "Record the run (seed + per-frame input) to a demo file for deterministic replay."

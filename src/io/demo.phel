@@ -1,4 +1,8 @@
-(ns phel-doom.io.demo)
+(ns phel-doom.io.demo
+  (:require phel-doom.core.rng :refer [valid-seed? fresh-seed])
+  (:require phel-doom.core.version :refer [version])
+  (:require phel-doom.core.level :refer [num-levels])
+  (:require phel-doom.core.settings :refer [valid-difficulty?]))
 
 ;; ---------------------------------------------------------------------
 ;; Demo record / replay (issue #64). A demo is the run's RNG seed plus
@@ -16,7 +20,7 @@
 ;; there's no contention. Pure helpers (frames<->json) are unit-tested.
 ;; ---------------------------------------------------------------------
 
-(def demo-version 1)
+(def demo-version 2)
 
 (def state
   "Demo session: {:mode :off|:record|:replay :seed n :frames [...] :cursor i}.
@@ -29,15 +33,27 @@
 
 (defn start-record!
   "Begin capturing frames against `seed`."
-  [seed]
-  (reset! state {:mode :record :seed seed :frames [] :cursor 0})
+  [seed & [options]]
+  (reset! state {:mode :record :seed seed :options (assoc (or options {}) :restarts []) :frames [] :cursor 0})
   nil)
 
 (defn start-replay!
   "Begin replaying `frames` (vector of [keys ms]) under `seed`."
-  [seed frames]
-  (reset! state {:mode :replay :seed seed :frames frames :cursor 0})
+  [seed frames & [restarts]]
+  (reset! state {:mode :replay :restarts restarts :restart-index 0 :seed seed :frames frames :cursor 0})
   nil)
+
+(defn restart-seed!
+  "Record fresh restart seeds in order, or consume them during playback."
+  []
+  (if (replaying?)
+    (let [i    (:restart-index @state)
+          seed (get (:restarts @state) i)]
+      (swap! state update :restart-index inc)
+      (or seed (:seed @state)))
+    (let [seed (fresh-seed)]
+      (when (recording?) (swap! state update-in [:options :restarts] conj seed))
+      seed)))
 
 (defn reset-off!
   "Tear down any active demo session; return the atom to :off."
@@ -52,11 +68,11 @@
      :record -> record the live frame, pass it through
      :replay -> return the next recorded frame (terminal ignored)
      :off    -> pass the live frame through"
-  [live-keys live-ms]
+  [live-keys live-ms & [size]]
   (let [s @state]
     (cond
       (php/=== :record (:mode s))
-      (do (swap! state update :frames conj [live-keys live-ms])
+      (do (swap! state update :frames conj (if size [live-keys live-ms size] [live-keys live-ms]))
           {:keys live-keys :ms live-ms})
 
       (php/=== :replay (:mode s))
@@ -66,7 +82,7 @@
           {:end? true}
           (let [fr (get fs c)]
             (swap! state assoc :cursor (php/+ c 1))
-            {:keys (get fr 0) :ms (get fr 1)})))
+            {:keys (get fr 0) :ms (get fr 1) :size (get fr 2)})))
 
       :else
       {:keys live-keys :ms live-ms})))
@@ -75,50 +91,76 @@
 
 (defn frames->json
   "Pure: serialize a demo (seed + frames) to a versioned JSON string."
-  [seed frames]
+  [seed frames & [options]]
   (let [o  (php/array)
         fa (php/array)]
     (php/aset o "version" demo-version)
+    (php/aset o "game-version" version)
     (php/aset o "seed" seed)
+    (php/aset o "level" (or (:level options) 1))
+    (php/aset o "difficulty" (name (or (:difficulty options) :normal)))
+    (php/aset o "mouse" (php/!== false (:mouse options)))
+    (php/aset o "sensitivity" (or (:sensitivity options) 50))
+    (php/aset o "restarts" (to-array (or (:restarts options) [])))
+    (php/aset o "god" (boolean (:god? options)))
+    (php/aset o "armory" (boolean (:armory? options)))
+    (php/aset o "fullMap" (boolean (:full-map? options)))
     (loop [i 0]
       (when (php/< i (count frames))
         (let [fr   (get frames i)
               pair (php/array)]
           (php/aset pair 0 (get fr 0))
           (php/aset pair 1 (get fr 1))
+          (when (get fr 2) (php/aset pair 2 (to-array (get fr 2))))
           (php/array_push fa pair))
         (recur (php/+ i 1))))
     (php/aset o "frames" fa)
     (php/json_encode o)))
 
-(defn- decode-frame
-  "One recorded `[keys ms]` pair, or nil when the element is not a
-   scalar-pair. A demo path is user-supplied, so a `\"frames\": [1, 2, 3]`
-   file parses fine and would otherwise yield `[nil nil]` pairs whose nil
-   `ms` reaches the loop's dt arithmetic."
-  [p]
-  ;; is_string, not is_scalar: the keys field feeds key-states and
-  ;; str/contains?, both of which throw on a non-string, and a demo whose
-  ;; frames parse but explode on the first replayed frame defeats the
-  ;; whole point of returning nil here.
-  (when (and (php/is_array p)
-             (php/=== 2 (php/count p))
+(defn- decode-frame [p]
+  (when (and (php/is_array p) (php/array_is_list p)
+             (<= 2 (php/count p) 3)
              (php/is_string (php/aget p 0))
              (php/is_numeric (php/aget p 1)))
-    [(php/aget p 0) (php/aget p 1)]))
+    (let [pair [(php/aget p 0) (php/aget p 1)]]
+      (if (= 2 (php/count p))
+        pair
+        (let [size (php/aget p 2)]
+          (when (and (php/is_array size) (php/array_is_list size) (= 2 (php/count size))
+                     (php/is_int (php/aget size 0)) (php/is_int (php/aget size 1))
+                     (pos? (php/aget size 0)) (pos? (php/aget size 1)))
+            (conj pair (vec size))))))))
 
 (defn json->demo
-  "Pure: parse a demo JSON string into {:seed :frames}, or nil on a
-   version mismatch / malformed input (including a frame that is not a
-   `[keys ms]` pair)."
+  "Decode a compatible recording, returning nil for invalid setup or frames."
   [s]
   (let [d (php/json_decode s true)]
     (when (and (php/is_array d)
                (php/=== demo-version (php/aget d "version"))
+               (php/=== version (php/aget d "game-version"))
+               (valid-seed? (php/aget d "seed"))
+               (php/is_int (php/aget d "level"))
+               (php/<= 1 (php/aget d "level"))
+               (php/<= (php/aget d "level") num-levels)
+               (php/is_bool (php/aget d "mouse"))
+               (php/is_int (php/aget d "sensitivity"))
+               (<= 0 (php/aget d "sensitivity") 100)
+               (php/is_array (php/aget d "restarts"))
+               (not (some (fn [n] (not (valid-seed? n))) (php/aget d "restarts")))
+               (php/is_string (php/aget d "difficulty"))
                (php/is_array (php/aget d "frames")))
-      (let [frames (mapv decode-frame (php/aget d "frames"))]
-        (when (not (some nil? frames))
-          {:seed   (php/intval (php/aget d "seed"))
+      (let [diff   (keyword (php/aget d "difficulty"))
+            frames (mapv decode-frame (php/aget d "frames"))]
+        (when (and (valid-difficulty? diff) (not (some nil? frames)))
+          {:seed (php/aget d "seed")
+           :level (php/aget d "level")
+           :difficulty diff
+           :mouse (php/aget d "mouse")
+           :sensitivity (php/aget d "sensitivity")
+           :restarts (vec (php/aget d "restarts"))
+           :god? (php/=== true (php/aget d "god"))
+           :armory? (php/=== true (php/aget d "armory"))
+           :full-map? (php/=== true (php/aget d "fullMap"))
            :frames frames})))))
 
 ;; --- file IO --------------------------------------------------------
@@ -131,7 +173,7 @@
     false
     (let [s @state]
       (not (php/=== false
-                    (php/file_put_contents path (frames->json (:seed s) (:frames s))))))))
+                    (php/file_put_contents path (frames->json (:seed s) (:frames s) (:options s))))))))
 
 (defn read-demo
   "Read + parse a demo file into {:seed :frames}, or nil when missing /

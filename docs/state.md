@@ -84,6 +84,7 @@ The world is one immutable Phel map, threaded through the loop and replaced ever
 
 ```phel
 {:level         <int 1..10>
+ :campaign-seed <int>                ; shared across level transitions and retries with R
  :level-name    <string>             ; "imps", "demons", ... "the final"
  :difficulty    <kw :easy|:normal|:hard|:nightmare>
  :theme         <kw>                 ; floor palette, :base when unset

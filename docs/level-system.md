@@ -22,6 +22,8 @@
 - **Fortress** (L4) has two wings, a blue gate, a secret alcove and a switch that opens a shortcut.
 - **Hand-authored arena** (L10): the layout pins walls, 2 secrets and 2 switches. No random walls: switch targets are fixed cells.
 
+Each level starts its own random sequence from the campaign seed and level number. The builder places the key before optional pickups so carrying more health or equipment never moves a required key.
+
 Every level gets a random exit (`map/place-exit`), followed by its lock.
 
 Chase speed rises through L9, then drops to 1.6 for the L10 dodging arena. L1 has only imps; later levels include a melee secondary. L6 and L7 each have one caster. L5 has two cybers because five out-gunned the L10 boss.

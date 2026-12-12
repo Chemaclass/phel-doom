@@ -61,7 +61,7 @@ Either wing leads to the blue key in the north court at `[22.5 6.5]`. Press F at
 
 ### Final arena
 
-The final arena starts in phase one. When the living cyberdemon reaches half its difficulty-scaled starting health, the game opens two side passages through the central cover and shows a steady phase-two cue. The two switches and secrets remain independent of those passages. Killing the boss still opens the exit, and a killing blow that skips the threshold ends the encounter without starting phase two.
+The final arena starts in phase one. Its exit varies between three north wall cells so it cannot block a moving wall. When the living cyberdemon reaches half its difficulty-scaled starting health, the game opens two side passages through the central cover and shows a steady phase-two cue. The two switches and secrets remain independent of those passages. Killing the boss still opens the exit, and a killing blow that skips the threshold ends the encounter without starting phase two.
 
 ### Secrets
 

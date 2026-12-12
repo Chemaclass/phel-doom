@@ -1,7 +1,7 @@
 (ns phel-doom.commands.play
   (:require phel.cli :as cli)
   (:require phel.string :as str)
-  (:require phel-doom.core.state :refer [activate-relay advance-boss-phase advance-game-time ambient-cue note-encounter backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle escape-cue tick-escape shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
+  (:require phel-doom.core.state :refer [activate-relay advance-boss-phase advance-game-time ambient-cue note-encounter quiet-for? backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle escape-cue tick-escape shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? switch-on? toggle-switch])
   (:require phel-doom.glue.controls :refer [continue-pressed? end-action endless-pressed? daily-pressed? milestones-pressed? milestone-action wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
@@ -1052,7 +1052,13 @@
             {:px (auto-pixel-scale best' tcols trows) :n n' :best best' :tdims tdims}
             {:px nil :n n' :best best' :tdims tdims}))))))
 
+(defn music-arrangement [world]
+  (if (quiet-for? world 5.0) :explore :danger))
+
 (defn- game-loop [world0 max-rows max-cols]
+  (music/set-arrangement! (music-arrangement world0))
+  (music/sync-music! (:sound-on world0))
+  (if (:paused world0) (music/pause-music!) (music/resume-music!))
   (let [t-start (php/microtime true)
         ;; Auto mode: neither --max-cols nor --max-rows was passed (both
         ;; -1). The loop renders at full detail for a few frames,
@@ -1096,6 +1102,7 @@
                             tdims-last)
             [rows cols]   (cap-dims trows tcols max-rows max-cols)
             px2?          (and auto? (php/=== 2 (:px cal)))]
+        (music/tick-music!)
         (redraw-if-resized dims rows cols)
         ;; Re-arm mouse reporting (#288) on a resize or on the periodic
         ;; cadence so pointer reports recover after a focus loss / regain.
@@ -1231,16 +1238,10 @@
                   (play-sfx! :heartbeat 0.35))
                 (when (and (:silence-tick? world') (:sound-on world'))
                   (mute-for! 0.4))
-              ;; N toggled sound this frame: start / stop the OST loop
-              ;; to match. Comparing the flag (not the edge) also
-              ;; catches any other path that flips :sound-on.
+                (when (not= (music-arrangement world) (music-arrangement world'))
+                  (music/set-arrangement! (music-arrangement world')))
                 (when (php/!== (:sound-on world) (:sound-on world'))
                   (music/sync-music! (:sound-on world')))
-              ;; Pause the OST in lockstep with the game: SIGSTOP it on
-              ;; pause so it resumes exactly where it left off on unpause.
-              ;; Comparing the flag (not an edge) covers every pause path
-              ;; (P menu, H info panel, menu Resume). Both calls no-op when
-              ;; the loop isn't running.
                 (when (php/!== (:paused world) (:paused world'))
                   (if (:paused world')
                     (music/pause-music!)
@@ -1281,6 +1282,7 @@
          frame      0
          tdims-last [0 0]]
     (let [[rows cols] (if (poll-size? frame) (term-size) tdims-last)]
+      (music/tick-music!)
       (redraw-if-resized dims rows cols)
       (when (menu-redraw? frame dims [rows cols] nil nil)
         (render-fn cols rows))
@@ -1309,6 +1311,7 @@
            frame      0
            tdims-last [0 0]]
       (let [[rows cols] (if (poll-size? frame) (term-size) tdims-last)]
+        (music/tick-music!)
         (redraw-if-resized dims rows cols)
         (when (menu-redraw? frame dims [rows cols] nil nil)
           (render-intermission-screen cols rows
@@ -1817,7 +1820,6 @@
   (loop [attempt seed settings initial-settings]
     (rng/seed! attempt)
     (clear-screen)
-    (music/resume-music!)
     (let [base   (build-endless difficulty)
           world  (assoc base :settings settings :settings-cursor 0 :sound-on true
                         :show-map (restart-show-map? settings)

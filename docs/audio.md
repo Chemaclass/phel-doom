@@ -83,6 +83,8 @@ An original procedural riff in E minor evokes DOOM without its copyrighted sound
 
 - `doom-riff` is an eighth-note ostinato. `variant-riff` adds random 3rd/5th/octave stabs over the root hits. `session-riff` chains 8 such sections into one track, seeded off the PID, so each session sounds different.
 - `riff-wav-bytes` synthesises a 16-bit mono 22050 Hz WAV. Each note is a fundamental, a sub-octave and two harmonics under an envelope that returns to zero, so section joins and the loop wrap are click-free.
-- The track is written once per session to `sys_get_temp_dir()/phel-doom-music-<pid>.wav` and looped by a backgrounded shell, which guards on `kill -0 <game-pid>`.
+- At session start the game prepares two temporary WAV files from the same material. Exploration extends each beat by a quarter and leaves every other beat silent. Danger uses the full riff at its original pace.
 
-Lifecycle, driven from `commands/play`: `start-music!` when gameplay begins, `pause-music!` / `resume-music!` (SIGSTOP / SIGCONT) on the pause edge, `sync-music!` on N, `stop-music!` on teardown, which also deletes the temp WAV. Every entry point is a no-op under `PHEL_DOOM_SILENT` or with no audio player.
+A living enemy that sees the player, attacks or flinches starts the danger arrangement. An incoming projectile also counts. The game returns to exploration after five uninterrupted seconds without danger. Brief cover keeps the same player running. Pause and help freeze this timer.
+
+The game owns one player process. It checks for a finished track during gameplay, intermissions and results, replaying only after a normal exit. Changing arrangements stops and reaps the previous player before launching another. Pause suspends playback. Mute and zero volume stop the player while keeping both tracks ready. Resuming uses the current arrangement. Teardown reaps the player and deletes the tracks. Silent mode and a missing player skip synthesis and playback.

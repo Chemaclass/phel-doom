@@ -1,14 +1,14 @@
 (ns phel-doom-tests.io.music-test
   (:require phel.test :refer [deftest is])
+  (:require phel-doom.io.sound :as sound)
   (:require phel-doom.io.music :refer [riff-wav-bytes doom-riff variant-riff
                                        session-riff track-sections variant-reps
-                                       sync-music! proc
+                                       tick-music! sync-music! start-music! stop-music! pause-music! resume-music! set-arrangement! arrangement-riff proc
                                        volume set-music-volume!]))
 
 ;; ---------------------------------------------------------------------
 ;; riff-wav-bytes: pure PCM WAV synthesis. No IO — safe to assert on the
-;; raw bytes. (The loop process itself can't be unit-tested; it is gated
-;; off entirely by PHEL_DOOM_SILENT during the suite.)
+;; raw bytes.
 ;; ---------------------------------------------------------------------
 
 (deftest test-wav-has-riff-wave-header
@@ -123,3 +123,108 @@
   ;; Restore the default so test ordering can't leak state.
   (set-music-volume! 0.25)
   (is (= 0.25 @volume)))
+
+(deftest test-silent-arrangement-changes-stay-quiet
+  (set-arrangement! :danger)
+  (is (= :danger (:arrangement @proc)))
+  (is (nil? (:pid @proc)))
+  (set-arrangement! :explore)
+  (is (= :explore (:arrangement @proc)))
+  (is (nil? (:pid @proc))))
+
+(deftest test-exploration-and-danger-use-distinct-original-arrangements
+  (let [calm   (arrangement-riff :explore 123)
+        danger (arrangement-riff :danger 123)]
+    (is (= (php/count calm) (php/count danger)))
+    (is (not= (riff-wav-bytes 8000 calm) (riff-wav-bytes 8000 danger)))
+    (is (> (:dur (php/aget calm 0)) (:dur (php/aget danger 0))))))
+
+(defn- wait-for-track [log path]
+  (loop [tries 200]
+    (cond
+      (and (php/is_file log) (php/str_contains (php/file_get_contents log) path)) true
+      (zero? tries)                                                               false
+      :else                                                                       (do (php/usleep 10000) (recur (dec tries))))))
+
+(deftest test-fake-player-transitions-reuse-tracks-and-respect-mute-and-pause
+  (let [saved-sound  @sound/state
+        saved-volume @volume
+        saved-silent (php/getenv "PHEL_DOOM_SILENT")
+        base         (str (php/sys_get_temp_dir) "/phel doom audio fake-" (php/getmypid))
+        fake         (str base ".sh")
+        log          (str base ".log")]
+    (try
+      (stop-music!)
+      (php/file_put_contents fake (str "#!/bin/sh\nprintf '%s\\n' \"$1\" >> " (php/escapeshellarg log) "\nexec sleep 12\n"))
+      (php/chmod fake 448)
+      (php/putenv "PHEL_DOOM_SILENT=0")
+      (reset! sound/state (assoc saved-sound :player fake :probed true))
+      (set-music-volume! 0.25)
+      (start-music!)
+      (let [calm   (get-in @proc [:tracks :explore])
+            danger (get-in @proc [:tracks :danger])]
+        (is (some? (:pid @proc)))
+        (is (php/file_exists calm))
+        (is (php/file_exists danger))
+        (is (wait-for-track log calm))
+        (let [pid (:pid @proc)]
+          (set-arrangement! :explore)
+          (dotimes [_ 30] (tick-music!))
+          (is (= pid (:pid @proc))))
+        (let [old (:pid @proc)]
+          (is (> old 0))
+          (set-arrangement! :danger)
+          (is (= "" (php/exec (str "kill -0 " old " 2>/dev/null && echo alive")))))
+        (is (= :danger (:arrangement @proc)))
+        (is (some? (:pid @proc)))
+        (is (wait-for-track log danger))
+        (pause-music!)
+        (set-arrangement! :explore)
+        (is (nil? (:pid @proc)))
+        (is (:paused? @proc))
+        (resume-music!)
+        (is (some? (:pid @proc)))
+        (sync-music! false)
+        (is (nil? (:pid @proc)))
+        (is (php/file_exists calm))
+        (is (php/file_exists danger))
+        (set-arrangement! :danger)
+        (is (nil? (:pid @proc)))
+        (sync-music! true)
+        (is (some? (:pid @proc)))
+        (set-music-volume! 0.0)
+        (is (nil? (:pid @proc)))
+        (set-music-volume! 0.5)
+        (is (some? (:pid @proc)))
+        (is (= :danger (:arrangement @proc)))
+        (stop-music!)
+        (is (nil? (:pid @proc)))
+        (is (not (php/file_exists calm)))
+        (is (not (php/file_exists danger))))
+      (finally
+        (stop-music!)
+        (reset! sound/state saved-sound)
+        (set-music-volume! saved-volume)
+        (if (false? saved-silent) (php/putenv "PHEL_DOOM_SILENT")
+            (php/putenv (str "PHEL_DOOM_SILENT=" saved-silent)))
+        (when (php/file_exists fake) (php/unlink fake))
+        (when (php/file_exists log) (php/unlink log))))))
+
+(deftest test-enabling-without-prepared-tracks-does-not-synthesize
+  (let [saved-sound  @sound/state
+        saved-silent (php/getenv "PHEL_DOOM_SILENT")]
+    (try
+      (stop-music!)
+      (php/putenv "PHEL_DOOM_SILENT=0")
+      (reset! sound/state (assoc saved-sound :player nil :probed true))
+      (start-music!)
+      (sync-music! false)
+      (sync-music! true)
+      (set-arrangement! :danger)
+      (is (nil? (:pid @proc)))
+      (is (nil? (:tracks @proc)))
+      (finally
+        (stop-music!)
+        (reset! sound/state saved-sound)
+        (if (false? saved-silent) (php/putenv "PHEL_DOOM_SILENT")
+            (php/putenv (str "PHEL_DOOM_SILENT=" saved-silent)))))))

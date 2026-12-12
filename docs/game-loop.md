@@ -20,7 +20,7 @@
 7. **Tick.** Stamp `:scene-rows` / `:scene-cols` so the hitscan gates project against the exact view drawn. `reset-reticle`, then `apply-mouse-look` (unpaused only), then `tick-world`.
 8. **Menus.** While paused outside the help panel, drive the pause menu (`step-pause-menu`) or the settings sub-page (`step-settings!`). See [settings.md](settings.md#access).
 9. **Save / load.** `handle-save-load` runs F5 / F9 here, outside the pure tick ([savegame.md](savegame.md)).
-10. **Effects.** Save settings when the pause page closes. Drain `:sfx` through `io/sound`, plus the heartbeat thump and the silence cue, all gated on `:sound-on`. Start or stop the OST when `:sound-on` flips; SIGSTOP / resume it when `:paused` flips.
+10. **Effects.** Save settings when the pause page closes. Drain `:sfx` through `io/sound`, plus the heartbeat thump and the silence cue, all gated on `:sound-on`. Choose the [music arrangement](audio.md#background-ost) from the last encounter time. Sync playback with sound and pause changes.
 11. **Branch.** Pause-menu quit or restart, death, door, or `recur`.
 
 `recur` carries `world`, timing, the key snapshot, `[rows cols]`, calibration state, pointer position and poll counter.

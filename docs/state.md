@@ -199,7 +199,6 @@ Also decayed there: `:streak-secs`, `:fire-cooldown`, `:reload-cooldown`, `:empt
 
 Level 9 stores the stage and remaining warning time in `:escape`. Stage 0 waits for the posts, stages 1 and 2 warn about the west and east passages, and stage 3 ends the sequence. Each closure checks that all floors remain connected and every secret and exit still touches floor. Pausing freezes the timer.
 
-
 ## Final arena phase
 
-After combat, `advance-boss-phase` checks the living cyberdemon against half of its own `:max-lives`. The first crossing opens the marked wall cells, rebuilds `:pgrid` and sets `:boss-phase` to 2. A completed encounter takes precedence. The phase flag and changed grid survive a save, while the render-facing message stays visible until the boss is defeated.
+Older saves without a phase keep their original arena and exit. After combat, `advance-boss-phase` checks the living cyberdemon against half of its own `:max-lives`. The first crossing opens the marked wall cells, rebuilds `:pgrid` and sets `:boss-phase` to 2. A completed encounter takes precedence. The phase flag and changed grid survive a save, while the render-facing message stays visible until the boss is defeated.

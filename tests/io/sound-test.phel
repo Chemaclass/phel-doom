@@ -2,7 +2,7 @@
   (:require phel.test :refer [deftest is])
   (:require phel.string :as str)
   (:require phel-doom.io.sound :refer [play-sfx! set-sfx-scalar! audio-player state
-                                       sfx-command sidecar-command sidecar stop-sfx!])
+                                       sfx-command sidecar-command sidecar stop-sfx! ambient-wave dispatch-sfx!])
   (:require phel-doom.io.sound-data :refer [freedoom-sfx]))
 
 ;; play-sfx! returns nil under PHEL_DOOM_SILENT=1 — that's the
@@ -119,3 +119,77 @@
   (is (= nil (:proc @sidecar)))
   (is (= nil (:in @sidecar)))
   (is (= false (:failed @sidecar)) "a clean stop re-arms the next session"))
+
+(deftest test-ambient-effects-are-original-quiet-wav-data
+  (foreach [event [:hum :drip]]
+    (let [wav     (ambient-wave event)
+          samples (when wav (php/unpack "C*" (php/substr wav 44)))]
+      (is (= "RIFF" (php/substr wav 0 4)))
+      (is (= "WAVE" (php/substr wav 8 4)))
+      (is (> (php/strlen wav) 1000))
+      (is (<= (php/max (php/abs (- (php/max samples) 128))
+                       (php/abs (- (php/min samples) 128))) 24)))))
+
+(deftest test-ambient-dispatch-respects-volume-and-no-fallback-bell
+  (let [events (atom [])
+        player (fn [bin path vol] (swap! events conj [bin path vol]))
+        bell   (fn [] (swap! events conj :bell))
+        file   (php/tempnam (php/sys_get_temp_dir) "ambient-")
+        saved  @state]
+    (try
+      (dispatch-sfx! :hum 0.18 "afplay" file player bell)
+      (is (= [["afplay" file 0.18]] @events))
+      (reset! events [])
+      (dispatch-sfx! :drip 0.0 "afplay" file player bell)
+      (dispatch-sfx! :hum 0.18 nil file player bell)
+      (dispatch-sfx! :drip 0.18 "afplay" (str file "-absent") player bell)
+      (is (= [] @events))
+      (dispatch-sfx! :door 1.0 nil nil player bell)
+      (is (= [:bell] @events))
+      (finally (php/unlink file) (reset! state saved)))))
+
+(deftest test-ambient-cooldown-uses-elapsed-wall-time
+  (let [events (atom [])
+        saved  @state
+        file   (php/tempnam (php/sys_get_temp_dir) "ambient-")
+        player (fn [bin path vol] (swap! events conj [bin path vol]))
+        bell   (fn [] (swap! events conj :bell))]
+    (try
+      (swap! state dissoc :ambient-last)
+      (dispatch-sfx! :hum 0.18 "afplay" file player bell 100.0)
+      (dispatch-sfx! :drip 0.18 "afplay" file player bell 109.9)
+      (is (= 1 (count @events)))
+      (dispatch-sfx! :drip 0.18 "afplay" file player bell 110.0)
+      (is (= 2 (count @events)))
+      (is (= 110.0 (:ambient-last @state)))
+      (finally (php/unlink file) (reset! state saved)))))
+
+(deftest test-ambient-failed-playback-does-not-start-cooldown
+  (let [saved @state
+        file  (php/tempnam (php/sys_get_temp_dir) "ambient-")]
+    (try
+      (swap! state dissoc :ambient-last)
+      (dispatch-sfx! :hum 0.18 "afplay" file (fn [_ _ _] false) (fn [] nil) 100.0)
+      (is (nil? (:ambient-last @state)))
+      (finally (php/unlink file) (reset! state saved)))))
+
+(deftest test-sidecar-reaps-its-running-players-on-exit
+  (let [pid-file (php/tempnam (php/sys_get_temp_dir) "ambient-pid-")
+        pipes    (php/array)
+        proc     (php/proc_open (sidecar-command (php/getmypid)) (php/array (php/array "pipe" "r")) pipes)
+        in       (php/aget pipes 0)]
+    (try
+      (php/file_put_contents pid-file "")
+      (php/fwrite in (str "sh -c 'echo $$ > " (php/escapeshellarg pid-file) "; exec sleep 30' &\n"))
+      (php/fflush in)
+      (loop [n 0]
+        (when (and (< n 100) (= "" (php/file_get_contents pid-file)))
+          (php/usleep 10000)
+          (recur (inc n))))
+      (let [pid (php/intval (php/file_get_contents pid-file))]
+        (is (> pid 0))
+        (php/fclose in)
+        (php/proc_close proc)
+        (php/usleep 100000)
+        (is (= "" (php/exec (str "kill -0 " pid " 2>/dev/null && echo alive")))))
+      (finally (php/unlink pid-file)))))

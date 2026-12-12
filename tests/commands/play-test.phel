@@ -1324,3 +1324,37 @@
     (is (= 2 (:wave (tick-world clear "" 3.0 no-edges))))
     (is (= 0 (:completed-waves (tick-world (assoc start :lives 0 :enemies []) "" 0.1 no-edges))))
     (is (nil? (:wave (frame-stats (build-world 1 10) 60 16.0))))))
+
+(defn- quiet-room [theme]
+  (assoc (new-world open-grid (new-player 5.0 5.0 0.0)) :theme theme :game-time 9.75))
+
+(deftest test-room-sounds-use-active-time-and-reset-on-entry
+  (foreach [[theme cue] [[:steel :hum] [:moss :drip]]]
+    (let [room      (quiet-room theme)
+          paused    (tick-world (assoc room :paused true) "" 12.0 no-edges)
+          first-cue (tick-world room "" 0.25 no-edges)
+          later     (tick-world first-cue "" 9.75 no-edges)
+          again     (tick-world later "" 0.25 no-edges)]
+      (is (= [] (:sfx paused)))
+      (is (= [{:name cue :vol 0.18}] (:sfx first-cue)))
+      (is (= [] (:sfx later)))
+      (is (= (:sfx first-cue) (:sfx again)))
+      (is (= [] (:sfx (tick-world (assoc room :game-time 0.0) "" 0.25 no-edges)))))))
+
+(deftest test-no-ambient-cue-during-danger-or-mute
+  (let [room (quiet-room :steel)]
+    (foreach [world [(assoc room :theme :unknown)
+                     (assoc room :settings {:sfx 0})
+                     (assoc room :sound-on false)
+                     (assoc room :help? true)
+                     (with-enemies room [(assoc (new-enemy 7.5 5.0) :state :aware)])
+                     (with-enemies room [(new-enemy 5.9 5.0)])]]
+      (let [after (tick-world world "" 0.25 no-edges)]
+        (is (not (some (fn [ev] (= :hum (:name ev))) (:sfx after))))))))
+
+(deftest test-ambience-does-not-advance-gameplay-rng
+  (let [trial (fn [sound?]
+                (rng/seed! 77)
+                (let [world (tick-world (assoc (quiet-room :moss) :sound-on sound?) "" 0.25 no-edges)]
+                  [(:player world) (:kills world) (:lives world) (rng/int! 1000000) (:grid (build-world 9 10))]))]
+    (is (= (trial true) (trial false)))))

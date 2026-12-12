@@ -74,6 +74,8 @@ The world is one immutable Phel map, threaded through the loop and replaced ever
  :msg-text        <string|nil>       ; message line (#456)
  :fx              <vector of blood splatters, each with :ttl>
  :blood-drops     <vector>           ; screen-edge drips during i-frames
+ :last-danger-at  <optional game time of the last active encounter>
+ :last-ambient-at <optional game time of the last room cue>
  :game-time       <float seconds>    ; pause-aware clock for render pulses
  :bob-phase       <float radians>    ; head-bob walk cycle (#411); 0.0 at rest
  :heartbeat-phase <float>

@@ -9,7 +9,7 @@
 | 1 | imps | procgen 22x16 | - | 4 imps | 0.8 | 12 | base | - |
 | 2 | demons | layout 24x18 | - | 5 demons, 2 imps | 1.0 | 12 | steel | shotgun |
 | 3 | cacodemons | layout 28x24 | - | 3 cacos, 2 demons, 2 imps | 1.2 | 18 | steel | chaingun |
-| 4 | barons | layout 44x28 | blue | 3 barons, 4 demons, 2 imps | 1.4 | 34 | moss | chainsaw |
+| 4 | barons | fortress 44x28 | blue | 3 barons, 4 demons, 2 imps | 1.4 | - | moss | chainsaw |
 | 5 | cyberdemons | layout 30x26 | red | 2 cybers, 4 imps | 1.6 | 22 | clay | rocket |
 | 6 | spectres | layout 42x26 | - | 6 spectres, 3 imps, 1 caco | 1.7 | 30 | moss | incinerator |
 | 7 | revenants | layout 42x26 | yellow | 5 revenants, 2 demons, 1 baron | 1.8 | 30 | rust | BFG |
@@ -18,7 +18,8 @@
 | 10 | the final | hand-authored arena | boss | 1 cyber (50 HP), 2 imps (max 1 alive) | 1.6 | - | hell | - |
 
 - **Procgen** (L1, L9): `random-grid` builds the room from `:size` and `:walls`.
-- **Fixed shell** (L2-L8): a `:layout` gives an empty bordered room and spawn; `:walls` random blobs fill it each run.
+- **Fixed shell** (L2, L3, L5-L8) starts with an empty bordered room and a spawn point. Each run scatters `:walls` groups of walls inside.
+- **Fortress** (L4) has two wings, a blue gate, a secret alcove and a switch that opens a shortcut.
 - **Hand-authored arena** (L10): the layout pins walls, 2 secrets and 2 switches. No random walls: switch targets are fixed cells.
 
 Every level gets a random exit (`map/place-exit`), followed by its lock.
@@ -31,9 +32,15 @@ On level 1, the player keeps the random starting direction unless a wall or secr
 
 If the view is blocked, `opening-angle` tries the other seven directions in clockwise 45-degree steps. It picks the first with four clear tiles. If none qualifies, it keeps the longest view, breaking ties in favour of the first direction checked. This uses no extra random numbers, so the same seed keeps the same map, enemies and pickups.
 
+### Level 4 fortress
+
+The player faces north from `[22.5 20.5]`. The blue gate occupies one of three walls at x = 21 to 23 on row 14. Enemies start at least six tiles away so the gate stays in view.
+
+Either wing leads to the blue key in the north court at `[22.5 6.5]`. Press F at the switch at `[24 12]` to open a passage beside the gate. The secret at `[12 19]` holds a reward. Both are optional. The gate always needs the key.
+
 ### Secrets
 
-`build-world` seeds up to 2 secrets (`map/seed-secrets`) on levels without a `:layout` or lock: L1 and L9. Layouts retain their explicit geometry, and secrets could bypass keycard doors. L10 has two hand-authored secrets. See [map.md](map.md#secret-walls).
+`build-world` seeds up to two secrets (`map/seed-secrets`) on L1 and L9, which have no `:layout` or lock. The L4 layout includes one secret and L10 includes two. See [map.md](map.md#secret-walls).
 
 ## Config fields
 
@@ -53,6 +60,10 @@ Optional:
 | Field | Meaning |
 |---|---|
 | `:layout`      | Hand-authored ASCII grid (vector of strings); bypasses `random-grid` |
+| `:spawn-angle` | Initial direction in radians. Defaults to a random heading before the L1 opening check |
+| `:enemy-min-dist` | Minimum enemy spawn distance from the player in tiles. Defaults to 3 |
+| `:exit-candidates` | Preferred `[x y]` wall cells for the exit. See [map.md](map.md) |
+| `:key-spawn` | Fixed `[x y]` keycard position in world units. Defaults to a random floor cell |
 | `:door-lock`   | `:blue` / `:red` / `:yellow` (spawns a matching keycard) or `:boss` (opens on the cyber kill) |
 | `:switches`    | `[{:at [x y] :targets [[x y] ...]}]`, see [map.md](map.md#switches) |
 | `:theme`       | Floor tint (#417), resolved by `io/render/palette.phel` `theme-floor-code` at load time; unknown falls back to `:base` |

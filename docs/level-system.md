@@ -8,7 +8,7 @@
 |---|---|---|---|---|---|---|---|---|
 | 1 | imps | checkpoint 22x16 | - | 4 imps | 0.8 | 12 | base | - |
 | 2 | demons | depot 24x18 | - | 5 demons, 2 imps | 1.0 | - | steel | shotgun |
-| 3 | cacodemons | layout 28x24 | - | 3 cacos, 2 demons, 2 imps | 1.2 | 18 | steel | chaingun |
+| 3 | cacodemons | courtyard 28x24 | - | 3 cacos, 2 demons, 2 imps | 1.2 | - | steel | chaingun |
 | 4 | barons | fortress 44x28 | blue | 3 barons, 4 demons, 2 imps | 1.4 | - | moss | chainsaw |
 | 5 | cyberdemons | layout 30x26 | red | 2 cybers, 4 imps | 1.6 | 22 | clay | rocket |
 | 6 | spectres | layout 42x26 | - | 6 spectres, 3 imps, 1 caco | 1.7 | 30 | moss | incinerator |
@@ -20,7 +20,8 @@
 - **Checkpoint** (L1) keeps the entrance clear and scatters obstacles in the yard.
 - **Procgen** (L9): `random-grid` builds the room from `:size` and `:walls`.
 - **Depot** (L2) has two banks of storage bays and a return loop.
-- **Fixed shell** (L3, L5-L8) starts with an empty bordered room and a spawn point. Each run scatters `:walls` groups of walls inside.
+- **Courtyard** (L3) has four pillars around an open centre.
+- **Fixed shell** (L5-L8) starts with an empty bordered room and a spawn point. Each run scatters `:walls` groups of walls inside.
 - **Fortress** (L4) has two wings, a blue gate, a secret alcove and a switch that opens a shortcut.
 - **Hand-authored arena** (L10): the layout pins walls, 2 secrets and 2 switches. No random walls: switch targets are fixed cells.
 
@@ -41,6 +42,10 @@ If the view is blocked, `opening-angle` tries the other seven directions in cloc
 ### Level 2 storage depot
 
 The player starts at `[11.5 15.5]` facing north along the loading aisle. Narrow aisles on either side connect across row 8 and at both ends of the shelves. The seed varies the pickups and selects an exit on the far wall of the north bay at column 6, 11 or 16.
+
+### Level 3 courtyard
+
+The south approach leads north into a seven-by-seven clearing. Four two-by-two pillars provide cover. You can cross the centre from either side or circle all four pillars on the outer walk. The exit moves between columns 5, 13 and 21 on the north wall. Pickup and enemy placement varies by seed.
 
 ### Level 4 fortress
 

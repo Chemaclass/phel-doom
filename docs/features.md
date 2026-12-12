@@ -18,7 +18,7 @@ See [rendering.md](rendering.md), [raycaster.md](raycaster.md), [performance.md]
 - [10 levels](level-system.md#levels-at-a-glance). The checkpoint, depot, courtyard, fortress, machine hall and labyrinth each have a distinct route. Level 7 loops through ruined chambers. Level 8 has a cathedral with mirrored side halls. Level 9 is generated. Level 10 ends in a boss arena.
 - The exit door is placed at random on every level, every run. Walk into it to advance.
 - Keycards: blue L4, red L5, yellow L7. The L10 exit opens when the boss dies.
-- Press F to reveal a secret and collect a reward. L1 and L9 have up to two secrets each. L4 has one and L10 has two.
+- Every level hides an optional stash. Face a wall with a shifted pattern, press F and step inside to collect the reward.
 - Press F at a switch to open the shortcut on L4, change shutter bays on L5 or move walls on L10.
 - Per-level floor tint themes.
 - Lives, weapons, ammo and backpack carry across levels. A death retry uses the loadout from the start of the level.

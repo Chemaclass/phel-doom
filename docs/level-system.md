@@ -61,7 +61,9 @@ Either wing leads to the blue key in the north court at `[22.5 6.5]`. Press F at
 
 ### Secrets
 
-`build-world` seeds up to two secrets (`map/seed-secrets`) on L9. L1 and L4 each include one authored secret and L10 includes two. See [map.md](map.md#secret-walls).
+Levels 1 through 7 each have one secret. The cathedral has a mirrored pair and the final arena has two. Level 9 generates one or two, depending on its walls. Every exit and key is reachable without revealing a secret.
+
+An authored `S` occupies a solid cell until the player presses F. Opening it creates the alcove or joins two passages. This keeps initial enemies and items out of the stash. See [secret walls](map.md#secret-walls).
 
 ## Config fields
 

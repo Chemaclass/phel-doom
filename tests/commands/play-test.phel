@@ -1063,3 +1063,73 @@
     (is (seq (get-in moving [:shutters :pending])))
     (is (= (:shutters moving) (:shutters complete)))
     (is (= cell-floor (get-in (:grid complete) [10 14])))))
+
+(deftest test-level-seven-secret-opens-and-grants-reward-once
+  (rng/seed! 10)
+  (let [world (assoc (with-enemies (build-world 7 10) [])
+                     :player (new-player 6.5 4.5 (/ (- 0 php/M_PI) 2.0)))
+        once  (tick-world world "f" 0.016 (assoc no-edges :action true))
+        twice (tick-world once "f" 0.016 (assoc no-edges :action true))]
+    (is (= 6 (get-in (:grid world) [3 6])))
+    (is (= 0 (get-in (:grid once) [3 6])))
+    (is (= 1 (:secrets-found once)))
+    (is (= 1 (:secrets-found twice)))
+    (is (= (:ammo-boxes once) (:ammo-boxes twice)))
+    (is (= (:armor-shards once) (:armor-shards twice)))
+    (is (= (:soulspheres once) (:soulspheres twice)))))
+
+(defn- reachable-secret-approach [world]
+  (let [grid       (:grid world)
+        player     (:player world)
+        sx         (php/intval (:x player))
+        sy         (php/intval (:y player))
+        seen       (php/array)
+        queue      (php/array (php/array sx sy))
+        directions [[1 0] [0 1] [-1 0] [0 -1]]]
+    (php/aset seen (str sx "," sy) true)
+    (loop [i 0]
+      (when (< i (php/count queue))
+        (let [point (php/aget queue i)
+              x     (php/aget point 0)
+              y     (php/aget point 1)
+              found (some (fn [[dx dy]]
+                            (let [nx (+ x dx) ny (+ y dy)]
+                              (when (= 6 (get-in grid [ny nx]))
+                                [x y nx ny (php/atan2 dy dx)])))
+                          directions)]
+          (if found
+            found
+            (do
+              (foreach [[dx dy] directions]
+                (let [nx (+ x dx) ny (+ y dy) cell-key (str nx "," ny)]
+                  (when (and (= 0 (get-in grid [ny nx])) (nil? (php/aget seen cell-key)))
+                    (php/aset seen cell-key true)
+                    (php/array_push queue (php/array nx ny)))))
+              (recur (inc i)))))))))
+
+(deftest test-every-level-secret-can-be-opened-once-and-is-counted-at-exit
+  (foreach [lv (range 1 11)]
+    (foreach [seed [1 10 33]]
+      (rng/seed! seed)
+      (let [world    (with-enemies (build-world lv 10) [])
+            approach (reachable-secret-approach world)]
+        (is (some? approach) (str "level " lv " seed " seed " has an accessible secret"))
+        (when approach
+          (let [[px py x y angle] approach
+                posed             (assoc world :player (new-player (+ 0.5 px) (+ 0.5 py) angle))
+                once              (tick-world posed "f" 0.016 (assoc no-edges :action true))
+                twice             (tick-world once "f" 0.016 (assoc no-edges :action true))
+                result            (door-result twice 0.0 1.0)
+                at-target?        (fn [item] (= [(+ x 0.5) (+ y 0.5)] [(:x item) (:y item)]))]
+            (is (= 0 (get-in (:grid once) [y x])))
+            (is (= 0 (php/aget (php/aget (:pgrid once) y) x)))
+            (is (= 1 (:secrets-found once)))
+            (is (= (:secrets-found once) (:secrets-found twice)))
+            (is (some at-target? (:ammo-boxes once)))
+            (is (some at-target? (:armor-shards once)))
+            (is (some at-target? (:soulspheres once)))
+            (is (= (:ammo-boxes once) (:ammo-boxes twice)))
+            (is (= (:armor-shards once) (:armor-shards twice)))
+            (is (= (:soulspheres once) (:soulspheres twice)))
+            (is (= 1 (:secrets-found result)))
+            (is (= (:secrets-total world) (:secrets-total result)))))))))

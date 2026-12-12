@@ -979,3 +979,64 @@
         (is (contains? #{[20 0] [24 0] [29 0]} [(get door 0) (get door 1)]))
         (php/array_push spots (str (get door 0) "," (get door 1)))))
     (is (> (php/count (php/array_unique spots)) 1))))
+
+(deftest test-level-two-has-an-optional-secret
+  (rng/seed! 1)
+  (is (> (:secrets-total (build-world 2 5)) 0)))
+
+(deftest test-level-nine-seals-the-unreachable-floor-in-seed-33
+  (rng/seed! 33)
+  (is (= cell-wall (get-in (:grid (build-world 9 10)) [5 47]))))
+
+(defn- reachable-floor? [seen x y]
+  (some? (php/aget seen (str x "," y))))
+
+(defn- adjacent-to-reachable-floor? [seen x y]
+  (some (fn [[dx dy]] (reachable-floor? seen (+ x dx) (+ y dy)))
+        [[1 0] [-1 0] [0 1] [0 -1]]))
+
+(deftest test-every-level-has-reachable-secrets-and-no-stranded-floor-or-enemies
+  (foreach [lv (range 1 11)]
+    (foreach [seed [1 10 33]]
+      (rng/seed! seed)
+      (let [world        (build-world lv 10)
+            grid         (:grid world)
+            px           (php/intval (:x (:player world)))
+            py           (php/intval (:y (:player world)))
+            seen         (floor-distances grid px py)
+            secrets      (php/array)
+            inaccessible (php/array)
+            doors        (exit-doors grid px py)]
+        (foreach [y (range (:height world))]
+          (foreach [x (range (:width world))]
+            (let [cell (get-in grid [y x])]
+              (when (= cell cell-secret) (php/array_push secrets [x y]))
+              (when (and (= cell cell-floor) (not (reachable-floor? seen x y)))
+                (php/array_push inaccessible [x y])))))
+        (is (> (php/count secrets) 0) (str "level " lv " seed " seed " has a secret"))
+        (foreach [secret (seq secrets)]
+          (is (adjacent-to-reachable-floor? seen (get secret 0) (get secret 1))
+              (str "approach secret " secret " at level " lv " seed " seed)))
+        (is (= (:secrets-total world) (php/count secrets)))
+        (is (= 0 (php/count inaccessible)) (str "level " lv " seed " seed " has unreachable floor"))
+        (is (every? (fn [e] (reachable-floor? seen (php/intval (:x e)) (php/intval (:y e)))) (:enemies world))
+            (str "enemy reachable on level " lv " seed " seed))
+        (is (every? (fn [k] (reachable-floor? seen (php/intval (:x k)) (php/intval (:y k)))) (:keycards world))
+            (str "key reachable on level " lv " seed " seed))
+        (is (= 1 (count doors)))
+        (is (true? (get (first doors) 2)))))))
+
+(deftest test-opening-all-secrets-does-not-bypass-exit-lock
+  (foreach [lv (range 1 11)]
+    (foreach [seed [1 10 33]]
+      (rng/seed! seed)
+      (let [world  (build-world lv 10)
+            opened (mapv (fn [row] (mapv (fn [c] (if (= c cell-secret) cell-floor c)) row)) (:grid world))
+            [x y]  (find-door-cell opened)
+            doors  (exit-doors opened (php/intval (:x (:player world))) (php/intval (:y (:player world))))]
+        (is (= 1 (count doors)))
+        (is (true? (get (first doors) 2)))
+        (if (:door-lock world)
+          (do (is (not (passable? opened #{} x y)))
+              (is (passable? opened #{(:door-lock world)} x y)))
+          (is (passable? opened #{} x y)))))))

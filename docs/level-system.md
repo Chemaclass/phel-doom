@@ -11,7 +11,7 @@
 | 3 | cacodemons | courtyard 28x24 | - | 3 cacos, 2 demons, 2 imps | 1.2 | - | steel | chaingun |
 | 4 | barons | fortress 44x28 | blue | 3 barons, 4 demons, 2 imps | 1.4 | - | moss | chainsaw |
 | 5 | cyberdemons | machine hall 30x26 | red | 2 cybers, 4 imps | 1.6 | - | clay | rocket |
-| 6 | spectres | layout 42x26 | - | 6 spectres, 3 imps, 1 caco | 1.7 | 30 | moss | incinerator |
+| 6 | spectres | labyrinth 42x26 | - | 6 spectres, 3 imps, 1 caco | 1.7 | - | moss | incinerator |
 | 7 | revenants | layout 42x26 | yellow | 5 revenants, 2 demons, 1 baron | 1.8 | 30 | rust | BFG |
 | 8 | archvile court | layout 50x30 | - | 2 archviles, 3 cacos, 3 mancubi | 1.9 | 42 | clay | - |
 | 9 | the brood | procgen 54x32 | - | 6 pinkies, 4 barons, 2 mancubi | 2.0 | 78 | rust | - |
@@ -22,7 +22,8 @@
 - **Depot** (L2) has two banks of storage bays and a return loop.
 - **Courtyard** (L3) has four pillars around an open centre.
 - **Machine hall** (L5) has a switch north of the entrance. Press F to open one bay before the other closes. The outer walkway always leads to the red key in the northwest and the gate on the north wall.
-- **Fixed shell** (L6-L8) starts with an empty bordered room and a spawn point. Each run scatters `:walls` groups of walls inside.
+- **Labyrinth** (L6) starts in the east. Take either bend around the first loop to the split pillar. Choose north or south again to reach the recessed arch. The exit lies on the west wall beyond the arch. Room light highlights both junctions.
+- **Fixed shell** (L7-L8) starts with an empty bordered room and a spawn point. Each run scatters `:walls` groups of walls inside.
 - **Fortress** (L4) has two wings, a blue gate, a secret alcove and a switch that opens a shortcut.
 - **Hand-authored arena** (L10): the layout pins walls, 2 secrets and 2 switches. No random walls: switch targets are fixed cells.
 
@@ -78,6 +79,7 @@ Optional:
 | Field | Meaning |
 |---|---|
 | `:layout`      | Hand-authored ASCII grid (vector of strings); bypasses `random-grid` |
+| `:lamps` | Fixed light sources at `[x y]` cells. The labyrinth and final arena use them. |
 | `:spawn-angle` | Initial direction in radians. Defaults to a random heading before the L1 opening check |
 | `:enemy-min-dist` | Minimum enemy spawn distance from the player in tiles. Defaults to 3 |
 | `:exit-candidates` | Preferred `[x y]` wall cells for the exit. See [map.md](map.md) |

@@ -15,11 +15,11 @@ See [rendering.md](rendering.md), [raycaster.md](raycaster.md), [performance.md]
 
 ## Levels + map
 
-- [10 levels](level-system.md#levels-at-a-glance). L1 (imp tutorial) and L9 are fully generated. L2, L3 and L5-L8 use a fixed room with random interior walls. L4 has two routes to the blue key. L10 is a cyberdemon arena (50 HP boss).
+- [10 levels](level-system.md#levels-at-a-glance). The checkpoint, depot, courtyard, fortress, machine hall and labyrinth each have a distinct route. Levels 7 and 8 scatter walls inside fixed rooms. Level 9 is generated. Level 10 ends in a boss arena.
 - The exit door is placed at random on every level, every run. Walk into it to advance.
 - Keycards: blue L4, red L5, yellow L7. The L10 exit opens when the boss dies.
 - Press F to reveal a secret and collect a reward. L1 and L9 have up to two secrets each. L4 has one and L10 has two.
-- Press F at a switch to open or close the shortcut on L4 or move walls on L10.
+- Press F at a switch to open the shortcut on L4, change shutter bays on L5 or move walls on L10.
 - Per-level floor tint themes.
 - Lives, weapons, ammo and backpack carry across levels. A death retry uses the loadout from the start of the level.
 

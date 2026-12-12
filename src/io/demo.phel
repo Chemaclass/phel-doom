@@ -68,11 +68,11 @@
      :record -> record the live frame, pass it through
      :replay -> return the next recorded frame (terminal ignored)
      :off    -> pass the live frame through"
-  [live-keys live-ms]
+  [live-keys live-ms & [size]]
   (let [s @state]
     (cond
       (php/=== :record (:mode s))
-      (do (swap! state update :frames conj [live-keys live-ms])
+      (do (swap! state update :frames conj (if size [live-keys live-ms size] [live-keys live-ms]))
           {:keys live-keys :ms live-ms})
 
       (php/=== :replay (:mode s))
@@ -82,7 +82,7 @@
           {:end? true}
           (let [fr (get fs c)]
             (swap! state assoc :cursor (php/+ c 1))
-            {:keys (get fr 0) :ms (get fr 1)})))
+            {:keys (get fr 0) :ms (get fr 1) :size (get fr 2)})))
 
       :else
       {:keys live-keys :ms live-ms})))
@@ -111,26 +111,25 @@
               pair (php/array)]
           (php/aset pair 0 (get fr 0))
           (php/aset pair 1 (get fr 1))
+          (when (get fr 2) (php/aset pair 2 (to-array (get fr 2))))
           (php/array_push fa pair))
         (recur (php/+ i 1))))
     (php/aset o "frames" fa)
     (php/json_encode o)))
 
-(defn- decode-frame
-  "One recorded `[keys ms]` pair, or nil when the element is not a
-   scalar-pair. A demo path is user-supplied, so a `\"frames\": [1, 2, 3]`
-   file parses fine and would otherwise yield `[nil nil]` pairs whose nil
-   `ms` reaches the loop's dt arithmetic."
-  [p]
-  ;; is_string, not is_scalar: the keys field feeds key-states and
-  ;; str/contains?, both of which throw on a non-string, and a demo whose
-  ;; frames parse but explode on the first replayed frame defeats the
-  ;; whole point of returning nil here.
-  (when (and (php/is_array p)
-             (php/=== 2 (php/count p))
+(defn- decode-frame [p]
+  (when (and (php/is_array p) (php/array_is_list p)
+             (<= 2 (php/count p) 3)
              (php/is_string (php/aget p 0))
              (php/is_numeric (php/aget p 1)))
-    [(php/aget p 0) (php/aget p 1)]))
+    (let [pair [(php/aget p 0) (php/aget p 1)]]
+      (if (= 2 (php/count p))
+        pair
+        (let [size (php/aget p 2)]
+          (when (and (php/is_array size) (php/array_is_list size) (= 2 (php/count size))
+                     (php/is_int (php/aget size 0)) (php/is_int (php/aget size 1))
+                     (pos? (php/aget size 0)) (pos? (php/aget size 1)))
+            (conj pair (vec size))))))))
 
 (defn json->demo
   "Decode a compatible recording, returning nil for invalid setup or frames."

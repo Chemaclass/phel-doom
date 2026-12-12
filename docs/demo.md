@@ -10,13 +10,15 @@ A campaign seed fixes each map independently. `--seed=4242 --level=7` uses the s
 
 ## Format
 
-A demo is the seed plus a per-frame `[key-bytes, dt-ms]` stream:
+A demo is the seed plus a per-frame `[key-bytes, dt-ms, [rows, cols]]` stream:
 
 ```json
-{"version": 2, "game-version": "0.21.0", "seed": 4242, "level": 1, "difficulty": "normal", "mouse": true, "sensitivity": 50, "restarts": [], "god": false, "armory": false, "fullMap": false, "frames": [["w", 16], ["wa", 17]]}
+{"version": 2, "game-version": "0.21.0", "seed": 4242, "level": 1, "difficulty": "normal", "mouse": true, "sensitivity": 50, "restarts": [], "god": false, "armory": false, "fullMap": false, "frames": [["w", 16, [24, 80]], ["wa", 17, [24, 80]]]}
 ```
 
-`frames->json` and `json->demo` are pure and unit-tested. A version mismatch, malformed JSON, or a frame that is not a `[string, number]` pair parses to `nil`.
+`frames->json` and `json->demo` are pure and unit-tested. A version mismatch, malformed JSON, or a malformed frame parses to `nil`.
+
+Gameplay frames include the original viewport for mouse motion and hit checks. Menu frames only need the keys and elapsed time.
 
 Format 1 used gameplay draws to choose the next map. The game rejects those files and recordings from another game version before changing terminal mode.
 

@@ -3,7 +3,7 @@
   (:require phel.string :as str)
   (:require phel-doom.core.state :refer [advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? toggle-switch])
-  (:require phel-doom.glue.controls :refer [wheel-weapon-step refresh-from-keys key-states rising-edges
+  (:require phel-doom.glue.controls :refer [continue-pressed? wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
   (:require phel-doom.core.physics  :refer [apply-physics tick-heartbeat tick-blood-drops tick-stamina])
   (:require phel-doom.core.engine   :refer [mark-visible-cells])
@@ -1463,7 +1463,7 @@
           ;; overlaid on the freshly-built world so build-world
           ;; stays purely about the level itself.
           w1      (if god? (assoc w0 :god? true) w0)
-          w1a     (if armory? (assoc w1 :armory? true) w1)
+          w1a     (if armory? (assoc w1 :armory? true :owned-weapons (set weapon-order)) w1)
           w1b     (if full-map? (assoc w1a :full-map? true) w1a)
           w2      (assoc w1b :show-map show-map? :sound-on sound-on?
                          :settings settings :settings-cursor 0)
@@ -1484,7 +1484,7 @@
           w3d     (if demo-phase (showcase/apply-phase demo-phase w3) w3)
           options {:difficulty (:difficulty w0) :god? god? :armory? armory?
                    :full-map? full-map? :demo-phase demo-phase :replay? (demo/replaying?)}
-          entry   (if resume (adopt-loaded-world w2 resume) w3d)
+          entry   (if resume (adopt-loaded-world w2 w1b) w3d)
           result  (game-loop entry max-rows max-cols)]
       (cond
         (= result :quit)
@@ -1624,16 +1624,16 @@
           ;; the default terminate disposition process-wide, so a menu
           ;; that never dispatches would swallow the signal entirely and
           ;; then fire it at the first frame of the run the player starts.
-          (or (str/contains? pressed "q") (interrupted?))                                   :quit
-          (and (map? summary) (or (str/contains? pressed "c") (str/contains? pressed "C")))
+          (or (str/contains? pressed "q") (interrupted?))  :quit
+          (and (map? summary) (continue-pressed? pressed))
           (if-let [saved (load-game quick-save-slot)]
             {:settings settings :saved saved}
             (recur settings :unavailable [0 0] 0 [rows cols]))
           ;; Returning from the settings sub-loop is a fresh entry; reset
           ;; the poll counter so the menu re-samples size eagerly.
-          (str/contains? pressed "s")                                                       (recur (settings-screen! settings) summary [rows cols] 0 [rows cols])
-          (start-pressed? pressed)                                                          {:settings settings}
-          :else                                                                             (recur settings summary [rows cols] (php/+ frame 1) [rows cols]))))))
+          (str/contains? pressed "s")                      (recur (settings-screen! settings) summary [rows cols] 0 [rows cols])
+          (start-pressed? pressed)                         {:settings settings}
+          :else                                            (recur settings summary [rows cols] (php/+ frame 1) [rows cols]))))))
 
 (defn- resolve-difficulty
   "Pick the run difficulty: an explicit, valid --difficulty CLI value

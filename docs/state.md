@@ -17,6 +17,7 @@ The world is one immutable Phel map, threaded through the loop and replaced ever
  :width :height <int>
  :visited     <PHP array keyed (y*width+x)>  ; minimap fog: 1 = seen, missing = unseen
  :shutters    <optional level 5 control, bays, target side, pending steps and elapsed time>
+ :boss-phase  <1 or 2 in the final arena; saved with the world>
  :switches    <vector of {:at [x y] :targets [[x y] ...]}>  ; F-key switches (#62)
 
  :player      <player map, see below>
@@ -197,3 +198,7 @@ Also decayed there: `:streak-secs`, `:fire-cooldown`, `:reload-cooldown`, `:empt
 ## Escape sequence
 
 Level 9 stores the stage and remaining warning time in `:escape`. Stage 0 waits for the posts, stages 1 and 2 warn about the west and east passages, and stage 3 ends the sequence. Each closure checks that all floors remain connected and every secret and exit still touches floor. Pausing freezes the timer.
+
+## Final arena phase
+
+Older saves without a phase keep their original arena and exit. After combat, `advance-boss-phase` checks the living cyberdemon against half of its own `:max-lives`. The first crossing opens the marked wall cells, rebuilds `:pgrid` and sets `:boss-phase` to 2. A completed encounter takes precedence. The phase flag and changed grid survive a save, while the render-facing message stays visible until the boss is defeated.

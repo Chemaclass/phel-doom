@@ -1,7 +1,7 @@
 (ns phel-doom.commands.play
   (:require phel.cli :as cli)
   (:require phel.string :as str)
-  (:require phel-doom.core.state :refer [activate-relay advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle escape-cue tick-escape shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
+  (:require phel-doom.core.state :refer [activate-relay advance-boss-phase advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle escape-cue tick-escape shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? switch-on? toggle-switch])
   (:require phel-doom.glue.controls :refer [continue-pressed? daily-pressed? milestones-pressed? milestone-action wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
@@ -609,7 +609,7 @@
                     wp)
             w5c   (tick-armory w5b)
             w6    (tick-shooting w5c (:fire edges) (:fire-held edges))
-            w7    (damage-step   w6 dt)
+            w7    (advance-boss-phase (damage-step w6 dt))
             ;; READY flash: damage-step's decay-timers is the sole site
             ;; that ticks :reload-cooldown. If it crossed from >0 to <=0
             ;; this frame the reload just finished and the gun is hot
@@ -661,6 +661,10 @@
                                (not (switch-on? (:grid world) x y)))
                           "F: restore both relays to open the supply alcove"
                           :else nil))))
+        phase-cue (when (and (= 2 (:boss-phase world)) (not (contains? (:held-keys world) :boss)))
+                    (if (> (or (:msg-secs world) 0.0) 0.0)
+                      (str "PHASE TWO: side passages open | " (:msg-text world))
+                      "PHASE TWO: side passages open"))
         term      (terminal-type)
         subpixel? (not (php/=== false (:subpixel (:settings world))))]
     {:fps         fps
@@ -735,7 +739,7 @@
      ;; Hostile reticle (#458): does a shot fired now connect? Asked through
      ;; the real hitscan selection so the cue can never disagree with the gun.
      :hostile?             (target-in-sights? world)
-     :msg-text             (or cue (:msg-text world))
+     :msg-text             (or cue phase-cue (:msg-text world))
      ;; First-run key hints (#467).
      :checkpoint?          (:checkpoint? world)
      :checkpoint-hint      (checkpoint-hint world)
@@ -744,7 +748,7 @@
      :ascii-glyphs?        (php/=== :ascii (:glyphs (:settings world)))
      ;; Texture filter (#462): render ORs this with PHEL_DOOM_TEXMIP.
      :texmip?              (boolean (:texmip (:settings world)))
-     :msg-secs             (if cue 1.0 (or (:msg-secs world) 0.0))
+     :msg-secs             (if (or cue phase-cue) 1.0 (or (:msg-secs world) 0.0))
      :reload-ready-secs    (or (:reload-ready-secs world) 0.0)
      ;; Settings page (issue #107): the pause overlay paints the box from
      ;; these. The page IS the pause screen, so the render layer keys off

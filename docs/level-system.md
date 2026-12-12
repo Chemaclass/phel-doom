@@ -57,6 +57,8 @@ The south approach leads north into a seven-by-seven clearing. Four two-by-two p
 
 The player faces north from `[22.5 20.5]`. The blue gate occupies one of three walls at x = 21 to 23 on row 14. Enemies start at least six tiles away so the gate stays in view.
 
+An `S` sign at `[21 19]` names the wings. A `T` terminal at `[4 16]` gives an optional clue about the fortress. Face either marker from the next cell and press `F` to read it. Both markers are fixed floor cells and do not change collision.
+
 Either wing leads to the blue key in the north court at `[22.5 6.5]`. Press F at the switch at `[24 12]` to open a passage beside the gate. The secret at `[12 19]` holds a reward. Both are optional. The gate always needs the key.
 
 ### Final arena

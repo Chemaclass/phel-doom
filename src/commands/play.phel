@@ -413,6 +413,23 @@
     [(php/intval (php/+ (:x p) (php/cos a)))
      (php/intval (php/+ (:y p) (php/sin a)))]))
 
+(defn- facing-clue [world]
+  (when (and (= 4 (:level world)) (not (:endless world)) (not (:custom? world)))
+    (let [[cx cy] (cell-ahead world)
+          p       (:player world)
+          dx      (php/abs (- cx (php/intval (:x p))))
+          dy      (php/abs (- cy (php/intval (:y p))))]
+      (when (and (= 1 (+ dx dy)) (= 0 (get-in (:grid world) [cy cx])))
+        (some (fn [clue] (when (= [cx cy] (:at clue)) clue))
+              (:clues (config-for 4)))))))
+
+(defn- try-read-clue [world action?]
+  (if action?
+    (if-let [clue (facing-clue world)]
+      (push-msg world (:text clue))
+      world)
+    world))
+
 (defn- facing-recess? [world]
   (and (= [8 13] (cell-ahead world)) (secret? (:grid world) 8 13)))
 
@@ -582,7 +599,7 @@
             ;; the layout as the player explores. Skipped while paused
             ;; so a paused frame doesn't drift the visible footprint
             ;; from where the player actually is.
-            w1c   (mark-visible-cells w1b2)
+            w1c   (mark-visible-cells (try-read-clue w1b2 (:action edges)))
             moved (apply-physics (tick-stamina w1c dt) dt)
             w2    (if (:escape moved) (tick-escape moved dt) moved)
             ;; Step-on pickups, in one pass that resolves the player's
@@ -647,6 +664,7 @@
    nothing, which is how :truecolor and :quad shipped inert."
   [^map world fps frame-ms]
   (let [spec      (weapon-spec world)
+        clue      (facing-clue world)
         escape    (when (:escape world) (escape-cue world))
         cue       (if escape
                     (if (> (or (:msg-secs world) 0.0) 0.0)
@@ -750,7 +768,7 @@
      ;; Hostile reticle (#458): does a shot fired now connect? Asked through
      ;; the real hitscan selection so the cue can never disagree with the gun.
      :hostile?             (target-in-sights? world)
-     :msg-text             (or cue phase-cue (:msg-text world))
+     :msg-text             (or cue phase-cue (when (> (or (:msg-secs world) 0.0) 0.0) (:msg-text world)) (when clue " F Read "))
      ;; First-run key hints (#467).
      :checkpoint?          (:checkpoint? world)
      :checkpoint-hint      (checkpoint-hint world)
@@ -759,7 +777,7 @@
      :ascii-glyphs?        (php/=== :ascii (:glyphs (:settings world)))
      ;; Texture filter (#462): render ORs this with PHEL_DOOM_TEXMIP.
      :texmip?              (boolean (:texmip (:settings world)))
-     :msg-secs             (if (or cue phase-cue) 1.0 (or (:msg-secs world) 0.0))
+     :msg-secs             (if (or cue phase-cue clue) (php/max 1.0 (or (:msg-secs world) 0.0)) (or (:msg-secs world) 0.0))
      :reload-ready-secs    (or (:reload-ready-secs world) 0.0)
      ;; Settings page (issue #107): the pause overlay paints the box from
      ;; these. The page IS the pause screen, so the render layer keys off

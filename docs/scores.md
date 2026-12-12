@@ -47,6 +47,10 @@ The score file stores the identifiers `first-secret`, `untouched` and `victory` 
 
 The challenge needs no network. The seed is one plus the value of the first seven hexadecimal digits of SHA-256 over `YYYY-MM-DD|version`. For example, `2026-12-12|0.21.0` gives `47203525`.
 
+## Endless wave records
+
+Each difficulty keeps its own best number of completed endless waves in `endless`. A first-wave defeat leaves no record. Assisted games can read the best but cannot change it. Endless results leave campaign records, level times, daily records and milestones unchanged.
+
 ## Run summary + grade (end screen)
 
 The death and victory screens show a run summary that is not saved. `merge-run-stats` sums the counters across levels.

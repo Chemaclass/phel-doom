@@ -2,7 +2,7 @@
   (:require phel-doom.core.rng :as rng)
   (:require phel.test :refer [deftest is])
   (:require phel-doom.io.scores :refer [merge-run empty-scores load-scores
-                                        update-scores! update-level-time! scores-write-failed? utc-date daily-best update-daily! award-milestones!]))
+                                        update-scores! update-level-time! scores-write-failed? utc-date daily-best update-daily! award-milestones! endless-best record-endless!]))
 
 ;; The merge tests are pure. The persistence tests run against an
 ;; isolated temp $HOME so they never touch the user's real
@@ -383,3 +383,80 @@
        (is (= contents (php/file_get_contents (scores-file))))
        (is (nil? (:milestones (load-scores))))
        (is (scores-write-failed?))))))
+
+(deftest test-endless-best-persists-per-difficulty
+  (with-temp-home
+   (fn []
+     (is (nil? (endless-best :normal)))
+     (is (= 3 (record-endless! :normal 3 false)))
+     (is (= 3 (record-endless! :normal 2 false)))
+     (is (= 7 (record-endless! :normal 7 false)))
+     (is (= 7 (endless-best :normal)))
+     (is (nil? (endless-best :hard)))
+     (is (= 2 (record-endless! :hard 2 false)))
+     (is (= 7 (endless-best :normal)))
+     (is (= 2 (endless-best :hard))))))
+
+(deftest test-assisted-endless-reads-existing-record-without-writing
+  (with-temp-home
+   (fn []
+     (is (nil? (record-endless! :normal 9 true)))
+     (is (not (php/is_file (scores-file))))
+     (record-endless! :normal 4 false)
+     (let [before (php/file_get_contents (scores-file))]
+       (is (= 4 (record-endless! :normal 9 true)))
+       (is (= before (php/file_get_contents (scores-file))))))))
+
+(deftest test-endless-and-campaign-records-preserve-each-other
+  (with-temp-home
+   (fn []
+     (let [daily {:date "2026-12-12" :version "0.21.0" :seed 55}]
+       (update-scores! :normal 20 4 200 false)
+       (update-level-time! :normal 1 1010)
+       (award-milestones! [:first-secret])
+       (update-daily! daily 4 nil)
+       (let [before (load-scores)]
+         (record-endless! :normal 6 false)
+         (is (= before (dissoc (load-scores) :endless)))
+         (update-scores! :hard 8 2 50 false)
+         (is (= 6 (endless-best :normal))))))))
+
+(deftest test-endless-ignores-damaged-or-invalid-records
+  (with-temp-home
+   (fn []
+     (php/file_put_contents (scores-file) "{\"campaigns\":{},\"endless\":{\"normal\":-1,\"hard\":\"7\",\"easy\":3,\"unknown\":100}}")
+     (is (nil? (endless-best :normal)))
+     (is (nil? (endless-best :hard)))
+     (is (= 3 (endless-best :easy)))
+     (is (= 2 (record-endless! :normal 2 false)))
+     (is (= 3 (endless-best :easy))))))
+
+(deftest test-endless-requires-a-completed-wave-and-known-difficulty
+  (with-temp-home
+   (fn []
+     (is (nil? (record-endless! :normal 0 false)))
+     (is (nil? (record-endless! :unknown 3 false)))
+     (is (nil? (record-endless! :normal -1 false)))
+     (is (not (php/is_file (scores-file)))))))
+
+(deftest test-endless-record-keeps-legacy-scores
+  (with-temp-home
+   (fn []
+     (php/file_put_contents (scores-file) "{\"best-kills\":9,\"best-level\":4,\"fastest-victory-s\":0}")
+     (is (= 4 (record-endless! :normal 4 false)))
+     (is (= 9 (get-in (load-scores) [:legacy :best-kills])))
+     (is (= 4 (endless-best :normal))))))
+
+(deftest test-endless-write-failure-reports-the-stored-best
+  (with-temp-home
+   (fn []
+     (record-endless! :normal 2 false)
+     (let [contents (php/file_get_contents (scores-file))
+           dir      (php/getenv "HOME")]
+       (php/chmod dir 0500)
+       (let [prev (php/error_reporting 0)]
+         (is (= 2 (record-endless! :normal 5 false)))
+         (php/error_reporting prev))
+       (php/chmod dir 0700)
+       (is (= contents (php/file_get_contents (scores-file))))
+       (is (= 2 (endless-best :normal)))))))

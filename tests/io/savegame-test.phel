@@ -1,6 +1,7 @@
 (ns phel-doom-tests.io.savegame-test
   (:require phel.test :refer [deftest is])
   (:require phel-doom.core.state :refer [new-world new-player with-enemies])
+  (:require phel-doom.io.savegame :as savegame)
   (:require phel-doom.io.savegame :refer [encode decode world->savestring savestring->world save-version]))
 
 (def grid [[1 1 1 1] [1 0 0 1] [1 0 0 1] [1 1 1 1]])
@@ -168,3 +169,55 @@
 
 (deftest test-save-version-is-pinned
   (is (= 1 save-version)))
+
+(deftest test-valid-version-with-partial-world-cannot-be-loaded
+  (is (= nil (savestring->world (world->savestring {:level 4})))))
+
+(defn- with-save-home [f]
+  (let [previous  (php/getenv "HOME")
+        dir       (str (php/sys_get_temp_dir) "/" (php/uniqid "doom-continue-test-"))
+        save-dir  (str dir "/.phel-doom/saves")
+        save-path (str save-dir "/slot-1.json")]
+    (php/mkdir dir 0700 true)
+    (php/putenv (str "HOME=" dir))
+    (try
+      (f save-path)
+      (finally
+        (php/putenv (str "HOME=" previous))
+        (when (php/file_exists save-path) (php/unlink save-path))
+        (when (php/is_dir save-dir) (php/rmdir save-dir))
+        (when (php/is_dir (str dir "/.phel-doom")) (php/rmdir (str dir "/.phel-doom")))
+        (php/rmdir dir)))))
+
+(deftest test-slot-summary-reads-a-real-save-and-reflects-removal
+  (with-save-home
+   (fn [path]
+     (let [world (assoc (new-world grid (new-player 1.5 2.5 0.0))
+                        :level 4 :difficulty :hard)]
+       (is (savegame/save-game! world 1))
+       (let [summary (savegame/slot-summary 1)]
+         (is (= 4 (:level summary)))
+         (is (= :hard (:difficulty summary)))
+         (is (= 1 (php/preg_match "/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/" (:date summary)))))
+       (is (= 4 (:level (savegame/load-game 1))))
+       (php/unlink path)
+       (is (= nil (savegame/slot-summary 1)))
+       (is (= nil (savegame/load-game 1)))))))
+
+(deftest test-slot-summary-rejects-corrupt-and-partial-worlds
+  (with-save-home
+   (fn [path]
+     (savegame/save-game! (assoc (new-world grid (new-player 1.5 2.5 0.0))
+                                 :level 4 :difficulty :hard) 1)
+     (foreach [contents ["not-json"
+                         (world->savestring {:level 4 :difficulty :hard})
+                         (world->savestring {:level 4 :difficulty :hard :grid grid :player nil})
+                         (world->savestring {:level 4 :difficulty :hard :grid [[1] [1 0]] :player {:x 1.5 :y 1.5 :angle 0.0}})]]
+       (php/file_put_contents path contents)
+       (is (= nil (savegame/slot-summary 1)))
+       (is (= nil (savegame/load-game 1)))))))
+
+(deftest test-player-pitch-is-optional-but-must-be-numeric
+  (let [world (new-world grid (new-player 1.5 2.5 0.0))]
+    (is (nil? (savestring->world (world->savestring (assoc-in world [:player :pitch] "broken")))))
+    (is (some? (savestring->world (world->savestring (update world :player dissoc :pitch)))))))

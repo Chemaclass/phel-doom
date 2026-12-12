@@ -1,4 +1,7 @@
 (ns phel-doom.io.savegame
+  (:require phel-doom.core.level :refer [num-levels])
+  (:require phel-doom.core.rng :refer [valid-seed?])
+  (:require phel-doom.core.settings :refer [valid-difficulty?])
   (:require phel-doom.core.state :refer [empty-moves rebuild-pgrid]))
 
 ;; ---------------------------------------------------------------------
@@ -103,6 +106,28 @@
     (php/aset o "world"   (encode clean))
     (php/json_encode o)))
 
+(defn- valid-world? [world]
+  (let [grid   (:grid world)
+        player (:player world)
+        width  (:width world)
+        height (:height world)]
+    (and (vector? grid) (php/is_int width) (php/is_int height)
+         (pos? width) (= height (count grid)) (pos? height)
+         (not (some (fn [row]
+                      (or (not (vector? row)) (not= width (count row))
+                          (some (fn [cell] (not (php/is_int cell))) row))) grid))
+         (map? player) (number? (:angle player))
+         (or (nil? (:pitch player)) (number? (:pitch player)))
+         (set? (:owned-weapons world)) (set? (:held-keys world))
+         (keyword? (:weapon world)) (map? (:weapon-state world))
+         (number? (:game-time world)) (number? (:stamina world))
+         (php/is_int (:mag world)) (php/is_int (:ammo-reserve world))
+         (number? (:x player)) (<= 0 (:x player)) (< (:x player) width)
+         (number? (:y player)) (<= 0 (:y player)) (< (:y player) height)
+         (php/is_int (:lives world)) (vector? (:enemies world))
+         (not (some (fn [e] (not (and (map? e) (number? (:x e)) (number? (:y e))))) (:enemies world)))
+         (or (nil? (:campaign-seed world)) (valid-seed? (:campaign-seed world))))))
+
 (defn savestring->world
   "Pure: parse a save string back into a world (pgrid rebuilt, fog
    reset, input hold counters zeroed). Returns nil on malformed JSON or
@@ -114,13 +139,14 @@
   [s]
   (let [data  (php/json_decode s true)
         world (when (php/is_array data) (php/aget data "world"))]
-    (if (and (php/is_array data)
-             (php/=== save-version (php/aget data "version"))
-             (encoded-map? world))
-      (-> (decode world)
-          (assoc :visited (php/array) :moves empty-moves)
-          (rebuild-pgrid))
-      nil)))
+    (when (and (php/is_array data)
+               (php/=== save-version (php/aget data "version"))
+               (encoded-map? world))
+      (let [decoded (try (decode world) (catch Throwable _ nil))]
+        (when (valid-world? decoded)
+          (-> decoded
+              (assoc :visited (php/array) :moves empty-moves)
+              (rebuild-pgrid)))))))
 
 (defn- save-dir []
   (str (or (php/getenv "HOME") ".") "/.phel-doom/saves"))
@@ -149,12 +175,21 @@
   "Read save `slot` back into a world, or nil when the slot is empty,
    unreadable, malformed, or a version mismatch."
   [slot]
-  (if (not (valid-slot? slot))
-    nil
+  (when (valid-slot? slot)
     (let [p (slot-path slot)]
-      (if (not (php/file_exists p))
-        nil
-        (let [c (php/file_get_contents p)]
-          (if (or (php/=== c false) (php/=== c ""))
-            nil
-            (savestring->world c)))))))
+      (php/clearstatcache true p)
+      (when (and (php/is_file p) (php/is_readable p))
+        (let [data  (php/file_get_contents p)
+              world (when (php/is_string data) (savestring->world data))]
+          (when (and (php/is_int (:level world)) (<= 1 (:level world) num-levels)
+                     (valid-difficulty? (:difficulty world)))
+            world))))))
+
+(defn slot-summary
+  "Read a playable slot for the title screen. Recheck the file when selected."
+  [slot]
+  (when-let [world (load-game slot)]
+    (let [modified (php/filemtime (slot-path slot))]
+      (when (php/is_int modified)
+        {:level (:level world) :difficulty (:difficulty world)
+         :date (php/date "Y-m-d" modified)}))))

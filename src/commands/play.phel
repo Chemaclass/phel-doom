@@ -3,7 +3,7 @@
   (:require phel.string :as str)
   (:require phel-doom.core.state :refer [advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? toggle-switch])
-  (:require phel-doom.glue.controls :refer [wheel-weapon-step refresh-from-keys key-states rising-edges
+  (:require phel-doom.glue.controls :refer [continue-pressed? wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
   (:require phel-doom.core.physics  :refer [apply-physics tick-heartbeat tick-blood-drops tick-stamina])
   (:require phel-doom.core.engine   :refer [mark-visible-cells])
@@ -16,7 +16,7 @@
   (:require phel-doom.io.music    :as music)
   (:require phel-doom.core.settings :as core-settings :refer [navigate music-volume sfx-scalar mouse-sensitivity view-bob-intensity valid-difficulty? pause-menu-move pause-menu-action pause-menu-index-of])
   (:require phel-doom.io.settings :refer [load-settings save-settings! settings-write-failed?])
-  (:require phel-doom.io.savegame :refer [save-game! load-game])
+  (:require phel-doom.io.savegame :refer [save-game! load-game slot-summary])
   (:require phel-doom.io.demo     :as demo)
   (:require phel-doom.demo.phases :as showcase)
   (:require phel-doom.core.rng    :as rng)
@@ -1431,7 +1431,7 @@
    terminal: the game-loop measures the machine and pixel-doubles the
    scene when full detail can't hold a smooth framerate."
   [diff god? armory? full-map? demo-phase start-level init-seed init-settings
-   max-rows max-cols]
+   max-rows max-cols & [saved]]
   (loop [level       (php/max 1 (php/min num-levels (or start-level 1)))
          lives       max-lives
          carry-kills 0
@@ -1441,32 +1441,33 @@
          ;; Backpack stack carried across levels (0..max-backpacks).
          ;; Was a boolean before #68 part 3 - swapped to an int so
          ;; each pickup adds one base's reserve cap.
-         bp-level    0
+         bp-level    (if saved (backpack-level saved) 0)
          ;; --armory owns EVERY weapon (README: "own every weapon");
          ;; derive from weapon-order so a new slot is covered for free.
-         owned       (if armory? (set weapon-order) #{:pistol})
+         owned       (or (:owned-weapons saved) (if armory? (set weapon-order) #{:pistol}))
          ;; Active weapon + per-weapon mag/reserve stash carried
          ;; across level cuts so the player doesn't get reset to a
          ;; full pistol every door. Nil weapon = use build-world's
          ;; default (pistol).
-         weapon      nil
+         weapon      (:weapon saved)
          wstate      nil
          ;; Minimap starts in the settings-page default; sound starts on.
          show-map?   (restart-show-map? init-settings)
          sound-on?   true
          ;; Live settings map carried across levels so the options page
          ;; reflects mid-run edits; restarts reset to the loaded value.
-         settings    init-settings]
-    (let [w0      (build-campaign-world seed level lives bp-level diff owned)
+         settings    init-settings
+         resume      saved]
+    (let [w0      (or resume (build-campaign-world seed level lives bp-level diff owned))
           ;; God mode + carried user toggles + weapon ammo are
           ;; overlaid on the freshly-built world so build-world
           ;; stays purely about the level itself.
           w1      (if god? (assoc w0 :god? true) w0)
-          w1a     (if armory? (assoc w1 :armory? true) w1)
+          w1a     (if armory? (assoc w1 :armory? true :owned-weapons (set weapon-order)) w1)
           w1b     (if full-map? (assoc w1a :full-map? true) w1a)
           w2      (assoc w1b :show-map show-map? :sound-on sound-on?
                          :settings settings :settings-cursor 0)
-          w3      (if (nil? weapon)
+          w3      (if (or resume (nil? weapon))
                     w2
                     (let [stash  (or wstate (:weapon-state w2))
                           active weapon
@@ -1483,7 +1484,8 @@
           w3d     (if demo-phase (showcase/apply-phase demo-phase w3) w3)
           options {:difficulty (:difficulty w0) :god? god? :armory? armory?
                    :full-map? full-map? :demo-phase demo-phase :replay? (demo/replaying?)}
-          result  (game-loop w3d max-rows max-cols)]
+          entry   (if resume (adopt-loaded-world w2 w1b) w3d)
+          result  (game-loop entry max-rows max-cols)]
       (cond
         (= result :quit)
         nil
@@ -1491,7 +1493,7 @@
         ;; Pause-menu Restart (#203): restart the whole run from L1 with a
         ;; fresh seed, same reset as a fresh end-screen restart.
         (= result :restart)
-        (recur 1 max-lives 0 0 (start-run-stats 1) (demo/restart-seed!) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
+        (recur 1 max-lives 0 0 (start-run-stats 1) (demo/restart-seed!) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings nil)
 
         (and (map? result) (:next-level result) (= :quit (intermission-loop result)))
         nil
@@ -1509,14 +1511,14 @@
                  (or (:weapon-state result) {})
                  (boolean (:show-map result))
                  (boolean (:sound-on result))
-                 (or (:settings result) init-settings)))
+                 (or (:settings result) init-settings) nil))
 
         (and (map? result) (:victory result))
         (let [[k t stats]     (carry-on carry-kills carry-time carry-stats result)
               [kind new-seed] (handle-end victory-loop k t stats result (or (:campaign-seed result) seed) options)]
           (cond
-            (= kind :fresh) (recur 1 max-lives 0 0 (start-run-stats 1) (demo/restart-seed!) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
-            (= kind :same)  (recur 1 max-lives 0 0 (start-run-stats 1) new-seed 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings)
+            (= kind :fresh) (recur 1 max-lives 0 0 (start-run-stats 1) (demo/restart-seed!) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings nil)
+            (= kind :same)  (recur 1 max-lives 0 0 (start-run-stats 1) new-seed 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings nil)
             :else           nil))
 
         (and (map? result) (:game-over result))
@@ -1533,10 +1535,10 @@
               retry-stats     (start-run-stats died-on kit)]
           (cond
             ;; r: try the level you died on again with a fresh map.
-            (= kind :fresh) (recur died-on max-lives 0 0 retry-stats (demo/restart-seed!) (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings)
+            (= kind :fresh) (recur died-on max-lives 0 0 retry-stats (demo/restart-seed!) (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings nil)
             ;; R: replay the exact level you died on (same seed + same
             ;; level number reproduces identical geometry + enemies).
-            (= kind :same)  (recur died-on max-lives 0 0 retry-stats new-seed (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings)
+            (= kind :same)  (recur died-on max-lives 0 0 retry-stats new-seed (:backpack-level kit) (:owned-weapons kit) (:weapon kit) nil (restart-show-map? init-settings) true init-settings nil)
             :else           nil))
 
         :else
@@ -1601,9 +1603,10 @@
   "Block on the start screen until the player acts. ENTER (or
    space) starts; `s` opens settings (returning here after); `q` quits.
    Other keys are ignored so a stray arrow can't launch the run by
-   accident. Returns :quit, or the (possibly edited) settings map."
-  [settings0]
+   accident. C rechecks a displayed save. Return :quit or the selected session."
+  [settings0 allow-continue?]
   (loop [settings   settings0
+         summary    (when allow-continue? (slot-summary quick-save-slot))
          dims       [0 0]
          frame      0
          tdims-last [0 0]]
@@ -1613,7 +1616,7 @@
         (let [term   (terminal-type)
               mouse? (mouse-usable? (:mouse settings) term)
               notice (start-menu-notice (if mouse? (terminal-program) "") term)]
-          (render-start-menu cols rows notice mouse?)))
+          (render-start-menu cols rows notice mouse? summary)))
       (php/usleep menu-frame-us)
       (let [pressed (drain-keys)]
         (cond
@@ -1621,12 +1624,16 @@
           ;; the default terminate disposition process-wide, so a menu
           ;; that never dispatches would swallow the signal entirely and
           ;; then fire it at the first frame of the run the player starts.
-          (or (str/contains? pressed "q") (interrupted?)) :quit
+          (or (str/contains? pressed "q") (interrupted?))  :quit
+          (and (map? summary) (continue-pressed? pressed))
+          (if-let [saved (load-game quick-save-slot)]
+            {:settings settings :saved saved}
+            (recur settings :unavailable [0 0] 0 [rows cols]))
           ;; Returning from the settings sub-loop is a fresh entry; reset
           ;; the poll counter so the menu re-samples size eagerly.
-          (str/contains? pressed "s")                     (recur (settings-screen! settings) [rows cols] 0 [rows cols])
-          (start-pressed? pressed)                        settings
-          :else                                           (recur settings [rows cols] (php/+ frame 1) [rows cols]))))))
+          (str/contains? pressed "s")                      (recur (settings-screen! settings) summary [rows cols] 0 [rows cols])
+          (start-pressed? pressed)                         {:settings settings}
+          :else                                            (recur settings summary [rows cols] (php/+ frame 1) [rows cols]))))))
 
 (defn- resolve-difficulty
   "Pick the run difficulty: an explicit, valid --difficulty CLI value
@@ -1735,13 +1742,16 @@
               (try
                 ;; Replay skips the menu (and its settings edits); a normal run
                 ;; goes through the start menu, which may edit + persist them.
-                (let [menu (if replay settings0 (show-start-menu! settings0))]
+                (let [menu (if replay
+                             {:settings settings0}
+                             (show-start-menu! settings0 (not (or start-level seed record?))))]
                   (if (= menu :quit)
                     {:played? false :recorded? true}
-                    (let [settings (if replay
-                                     (assoc menu :mouse (:mouse replay) :sensitivity (:sensitivity replay))
-                                     menu)
-                          diff     (or (:difficulty replay) (resolve-difficulty diff-raw settings))]
+                    (let [saved    (:saved menu)
+                          settings (if replay
+                                     (assoc (:settings menu) :mouse (:mouse replay) :sensitivity (:sensitivity replay))
+                                     (:settings menu))
+                          diff     (or (:difficulty saved) (:difficulty replay) (resolve-difficulty diff-raw settings))]
                       (cond
                         replay  (demo/start-replay! (:seed replay) (:frames replay) (:restarts replay))
                         record? (demo/start-record! init-seed {:level lv :difficulty diff :god? god?
@@ -1753,8 +1763,9 @@
                       ;; OST loop runs for the whole gameplay session (across
                       ;; levels + end screens). N-toggle starts/stops it mid-run.
                       (music/start-music!)
-                      (run-levels diff god? armory? full-map? nil lv init-seed settings
-                                  max-rows max-cols)
+                      (run-levels diff god? armory? full-map? nil (or (:level saved) lv)
+                                  (or (:campaign-seed saved) init-seed) settings
+                                  max-rows max-cols saved)
                       ;; Carry the write result out of the try: reporting it in
                       ;; here would print into the alternate screen, which the
                       ;; teardown below wipes a moment later.

@@ -994,3 +994,72 @@
         near   (assoc world :player (new-player (+ x 0.5) (+ y 1.5) (/ (- 0 php/M_PI) 2.0)))
         after  (press-machine-switch near)]
     (is (not= before (get-in (:grid after) [(get target 1) (get target 0)])))))
+
+(defn- relay-world []
+  (rng/seed! 7)
+  (with-enemies (build-world 5 10) []))
+
+(defn- face-relay [world x]
+  (assoc world :player (new-player (+ x 0.5) 15.5 (/ (- 0 php/M_PI) 2.0))))
+
+(defn- use-relay [world x]
+  (tick-world (face-relay world x) "f" 0.0 (assoc no-edges :action true)))
+
+(deftest test-either-relay-order-opens-the-supply-alcove
+  (foreach [[first-x second-x] [[5 23] [23 5]]]
+    (let [base      (relay-world)
+          first-use (use-relay base first-x)
+          complete  (use-relay first-use second-x)]
+      (is (= cell-wall (get-in (:grid first-use) [10 14])))
+      (is (= cell-floor (get-in (:grid complete) [10 14])))
+      (is (= 1 (count (filter (fn [item] (= [14.5 10.5] [(:x item) (:y item)])) (:armors complete)))))
+      (is (= cell-floor (php/aget (php/aget (:pgrid complete) 10) 14))))))
+
+(deftest test-relay-use-reports-distinct-progress
+  (let [base      (relay-world)
+        first-use (use-relay base 5)
+        complete  (use-relay first-use 23)]
+    (is (= 1 (php/preg_match "/1\\/2/" (:msg-text first-use))))
+    (is (= 1 (php/preg_match "/2\\/2/" (:msg-text complete))))))
+
+(deftest test-repeated-relay-does-not-advance-progress
+  (let [once  (use-relay (relay-world) 5)
+        twice (use-relay once 5)]
+    (is (= (:grid once) (:grid twice)))
+    (is (= cell-wall (get-in (:grid twice) [10 14])))
+    (is (= (:shutters once) (:shutters twice)))))
+
+(deftest test-relay-hint-explains-the-supply-alcove
+  (let [view (frame-stats (face-relay (relay-world) 5) 60 16.0)
+        cue  (:msg-text view)]
+    (is (string? cue))
+    (is (= 1 (php/preg_match "/relay/i" (or cue ""))))
+    (is (= 1 (php/preg_match "/supply/i" (or cue ""))))))
+
+(deftest test-relays-survive-a-save-and-reward-cannot-return
+  (let [first-use  (use-relay (relay-world) 5)
+        restored   (savegame/savestring->world (savegame/world->savestring first-use))
+        complete   (use-relay restored 23)
+        player     (new-player 14.5 10.5 0.0)
+        collecting (tick-world (assoc complete :player player :armor 0) "" 0.0 no-edges)
+        reloaded   (savegame/savestring->world (savegame/world->savestring collecting))
+        repeated   (use-relay reloaded 5)]
+    (is (= cell-floor (get-in (:grid complete) [10 14])))
+    (is (> (:armor collecting) 0))
+    (is (not (some (fn [item] (= [14.5 10.5] [(:x item) (:y item)])) (:armors reloaded))))
+    (is (= (:armors reloaded) (:armors repeated)))
+    (is (= cell-floor (get-in (:grid repeated) [10 14])))))
+
+(deftest test-relays-are-independent-of-moving-shutters
+  (let [base     (assoc (relay-world) :player (new-player 14.5 17.5 (/ (- 0 php/M_PI) 2.0)))
+        moving   (tick-world base "f" 0.0 (assoc no-edges :action true))
+        powered  (use-relay moving 5)
+        complete (use-relay powered 23)
+        message  (fn [world] (:msg-text (frame-stats world 60 16.0)))]
+    (is (= "Opening east shutter" (message (face-relay moving 5))))
+    (is (= "Opening east shutter" (message (assoc powered :msg-secs 0.0))))
+    (is (= 1 (php/preg_match "~1/2~" (message powered))))
+    (is (= 1 (php/preg_match "~2/2~" (message complete))))
+    (is (seq (get-in moving [:shutters :pending])))
+    (is (= (:shutters moving) (:shutters complete)))
+    (is (= cell-floor (get-in (:grid complete) [10 14])))))

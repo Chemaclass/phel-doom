@@ -22,6 +22,7 @@
 - **Depot** (L2) has two banks of storage bays and a return loop.
 - **Courtyard** (L3) has four pillars around an open centre.
 - **Machine hall** (L5) has a switch north of the entrance. Press F to open one bay before the other closes. The outer walkway always leads to the red key in the northwest and the gate on the north wall.
+  The [optional supply alcove](gameplay.md#level-5-supply-alcove) opens at `[14 10]` when both relay cells are on. The grid stores progress, so a save needs no separate counter.
 - **Labyrinth** (L6) starts in the east. Take either bend around the first loop to the split pillar. Choose north or south again to reach the recessed arch. The exit lies on the west wall beyond the arch. Room light highlights both junctions.
 - **Fixed shell** (L7-L8) starts with an empty bordered room and a spawn point. Each run scatters `:walls` groups of walls inside.
 - **Fortress** (L4) has two wings, a blue gate, a secret alcove and a switch that opens a shortcut.
@@ -112,7 +113,7 @@ Specs may add `:lives N` and `:max-concurrent K` ([monsters.md](monsters.md#spaw
 | `.` | floor |
 | `@` | player spawn (required, else `build-world` throws) |
 | `S` | secret wall (F reveals) |
-| `T` | switch (F toggles its `:switches` targets) |
+| `T` | switch (F operates the shutters or relays on level 5 and toggles `:switches` targets elsewhere) |
 
 Unknown characters read as floor. The layout does not contain the exit: `build-grid` scatters `:walls` unless `:switches` is set, then `place-exit` adds the door and `lock-the-door` locks it.
 

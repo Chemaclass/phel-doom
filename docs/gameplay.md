@@ -42,6 +42,10 @@ On levels 4, 5 and 7, picking up the key changes `KEY` to `EXIT`. On level 10, f
 
 Mouselook works alongside the keyboard controls. See the **Mouse** and **Sensitivity** settings in [settings.md](settings.md#fields) and [input.md](input.md#mouse-look-issue-246). Pitch drives aim: a shot must land on the drawn sprite, and the crosshair turns red while one would connect ([combat.md](combat.md#vertical-aim-gate-look-updown)). Terminal quirks (kitty, tmux): [input.md](input.md).
 
+## Level 5 supply alcove
+
+Face the recessed panel at each end of the machine hall from the south and press `F`. Either order works. When both relays are on, collect the armour on the north side of the central machine. The middle switch moves the shutters independently. You can skip the panels and follow the outer walk to the red key.
+
 ## Pickups
 
 Health is 10 HP, shown as 5 hearts. Hits cost 1-3 HP depending on the attacker ([monsters.md](monsters.md#stats-comparison)); one armor point absorbs one whole hit.

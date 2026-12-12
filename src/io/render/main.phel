@@ -430,7 +430,7 @@
                 door-tex-boost
                 boss-door-shade-now boss-door-code-now boss-unlocked?
                 sky-code-grad floor-code-grad
-                blood-sky-code-grad blood-floor-code-grad]}            palette
+                blood-sky-code-grad blood-floor-code-grad linux-console?]} palette
         tops                                                           (buf-mk)
         bots                                                           (buf-mk)
         normal                                                         (buf-mk)
@@ -512,6 +512,19 @@
           (buf-set wall-h-buf col (php/max 1 wall-h))
           (buf-set tex-level col -1)            ; default: not textured
           (cond
+            linux-console?
+            (let [shade (cond
+                          (and (php/=== c-door-boss h) (not boss-unlocked?))                        "\e[41m "
+                          (php/=== c-door-blue h)                                                   "\e[44m "
+                          (php/=== c-door-red h)                                                    "\e[41m "
+                          (or (php/=== c-door h) (php/=== c-door-yellow h) (php/=== c-door-boss h)) "\e[43m "
+                          (php/=== (buf-get sides col) 0)                                           "\e[47m "
+                          :else                                                                     "\e[46m ")]
+              (buf-set normal col shade)
+              (buf-set top-edge col shade)
+              (buf-set bot-edge col shade)
+              (buf-set top-shadow col shade)
+              (buf-set bot-shadow col shade))
             ;; Boss door stays blood-red ONLY while the boss lives; once
             ;; killed (held-keys gains :boss) it falls through to the
             ;; regular orange textured door so it reads as walk-through.
@@ -643,15 +656,6 @@
 ;; § Per-frame pipeline
 ;; =====================================================================
 
-;; Sky / floor gradients (shade arrays + their code twins, normal +
-;; blood variants) depend ONLY on `vh`: the palettes are compile-time
-;; constants and the floor base-code / banding are literals.
-;; A single-slot atom memoizes the whole bundle keyed by vh, so the
-;; 6 × O(vh) allocations happen only when the viewport height changes
-;; (resize / F3 toggle) rather than every frame.
-;; Input-determined cache — same vh always yields the same arrays — so
-;; it preserves frame->string's referential transparency, same as the
-;; engine's offset-cache.
 (def- gradient-cache (atom {:vh -1 :pr 0 :sub-vh -1 :pr-sub 0 :base -1}))
 
 ;; Single-slot memo for the full-resolution weapon-sprite floor gradient
@@ -768,22 +772,23 @@
    shade + code twins) PLUS the sub-row sky codes and the four floor-cast
    tables (`floor-dperp` / `floor-level` / `floor-dperp-sub` /
    `floor-level-sub`) — all of them pure functions of these same four
-   keys (palettes + `floor-cast-k(-sub)` are compile-time constants), so
+   keys and the console profile (palettes + `floor-cast-k(-sub)` are compile-time constants), so
    folding them into the one memo slot costs nothing extra and saves a
    full rebuild of all ten arrays on every frame that doesn't resize,
    pitch, or toggle pixel-doubling. Blood variants are always built
    here; the caller still gates their USE on the live `bloody?` flag.
    pr=0 / sub-vh=vh / pr-sub=pr reproduces the pre-memo bundle
    byte-for-byte."
-  [^int vh & [pr-arg sub-vh-arg pr-sub-arg base-arg]]
+  [^int vh & [pr-arg sub-vh-arg pr-sub-arg base-arg console-arg]]
   (let [pitch-offset (or pr-arg 0)
         sub-vh       (or sub-vh-arg vh)
         pr-sub       (or pr-sub-arg pitch-offset)
         base         (or base-arg 239)
+        console?     (boolean console-arg)
         c            @gradient-cache]
     (if (and (php/=== vh (:vh c)) (php/=== pitch-offset (:pr c))
              (php/=== sub-vh (:sub-vh c)) (php/=== pr-sub (:pr-sub c))
-             (php/=== base (:base c)))
+             (php/=== base (:base c)) (php/=== console? (:linux-console? c)))
       c
       (let [fd     (build-floor-dperp vh floor-cast-k pitch-offset)
             fds    (build-floor-dperp-sub sub-vh floor-cast-k-sub pr-sub)
@@ -792,14 +797,23 @@
                     :sub-vh          sub-vh
                     :pr-sub          pr-sub
                     :base            base
-                    :sky             (build-horizon-gradient vh shade-table pitch-offset)
-                    :sky-hb          (build-sky-halfblock vh shade-code-table pitch-offset)
-                    :floor           (build-themed-gradient vh base true pitch-offset)
-                    :sky-code        (build-horizon-gradient vh shade-code-table pitch-offset)
-                    :floor-code      (build-themed-gradient-codes vh base true pitch-offset)
-                    :blood-sky       (build-horizon-gradient vh shade-table-blood pitch-offset)
-                    :blood-sky-code  (build-horizon-gradient vh shade-code-table-blood pitch-offset)
-                    :sky-sub-codes   (build-sky-codes-sub sub-vh shade-code-table pr-sub)
+                    :linux-console?  console?
+                    :sky             (if console? (php/array_fill 0 vh "\e[40m ")
+                                         (build-horizon-gradient vh shade-table pitch-offset))
+                    :sky-hb          (if console? (php/array_fill 0 vh "\e[40m ")
+                                         (build-sky-halfblock vh shade-code-table pitch-offset))
+                    :floor           (if console? (php/array_fill 0 vh "\e[42m ")
+                                         (build-themed-gradient vh base true pitch-offset))
+                    :sky-code        (if console? (php/array_fill 0 vh 0)
+                                         (build-horizon-gradient vh shade-code-table pitch-offset))
+                    :floor-code      (if console? (php/array_fill 0 vh 2)
+                                         (build-themed-gradient-codes vh base true pitch-offset))
+                    :blood-sky       (if console? (php/array_fill 0 vh "\e[41m ")
+                                         (build-horizon-gradient vh shade-table-blood pitch-offset))
+                    :blood-sky-code  (if console? (php/array_fill 0 vh 1)
+                                         (build-horizon-gradient vh shade-code-table-blood pitch-offset))
+                    :sky-sub-codes   (if console? (php/array_fill 0 (php/* 2 sub-vh) 0)
+                                         (build-sky-codes-sub sub-vh shade-code-table pr-sub))
                     :floor-dperp     fd
                     :floor-level     (build-floor-level fd vh)
                     :floor-dperp-sub fds
@@ -813,13 +827,14 @@
    gradient is half-res, so the viewmodel needs its own vh-keyed gradient;
    `vh` changes only on resize, so the single-slot cache turns a per-frame
    rebuild into an O(1) hit. Output is byte-identical to the inline build."
-  [^int vh & [base-arg]]
-  (let [base (or base-arg 239)
-        c    @floor-full-cache]
-    (if (and (php/=== vh (:vh c)) (php/=== base (:base c)))
+  [^int vh & [base-arg console-arg]]
+  (let [base     (or base-arg 239)
+        console? (boolean console-arg)
+        c        @floor-full-cache]
+    (if (and (php/=== vh (:vh c)) (php/=== base (:base c)) (php/=== console? (:linux-console? c)))
       (:grad c)
-      (let [g (build-themed-gradient vh base true)]
-        (reset! floor-full-cache {:vh vh :base base :grad g})
+      (let [g (if console? (php/array_fill 0 vh "\e[42m ") (build-themed-gradient vh base true))]
+        (reset! floor-full-cache {:vh vh :base base :linux-console? console? :grad g})
         g))))
 
 (defn- emit-scene-px2
@@ -855,7 +870,7 @@
   ;; clean, so keep insertions inside their group.
   [parts center-cap                                       ; output bufs (returned, php-array by value)
    vw vh svw svh                                          ; viewport + scene dims
-   sky-gradient sky-sub-codes floor-gradient blood-sky-gradient blood-cols  ; gradients
+   sky-gradient sky-sub-codes floor-gradient blood-sky-gradient blood-cols linux-console?  ; gradients
    floordxs floordys pfx pfy floor-dperp-sub floor-level-sub floor-dperp floor-level  ; floor-cast
    tops bots shades-normal shades-top-edge shades-bot-edge shades-top-shadow shades-bot-shadow  ; wall spans + shades
    shades-tex-u shades-tex-level shades-tex-px shades-tex-sz                 ; wall texture
@@ -881,12 +896,13 @@
             s4b            (php/+ s4 1)
             s4c            (php/+ s4 2)
             s4d            (php/+ s4 3)
-            sky-pack-row   (php/+ (php/* (php/+ (php/* (php/+ (php/* (php/aget sky-sub-codes s4) 256)
-                                                              (php/aget sky-sub-codes s4b))
-                                                       256)
-                                                (php/aget sky-sub-codes s4c))
-                                         256)
-                                  (php/aget sky-sub-codes s4d))
+            sky-pack-row   (if linux-console? -1
+                               (php/+ (php/* (php/+ (php/* (php/+ (php/* (php/aget sky-sub-codes s4) 256)
+                                                                  (php/aget sky-sub-codes s4b))
+                                                           256)
+                                                    (php/aget sky-sub-codes s4c))
+                                             256)
+                                      (php/aget sky-sub-codes s4d)))
             dp0            (php/aget floor-dperp-sub s4)
             dp1            (php/aget floor-dperp-sub s4b)
             dp2            (php/aget floor-dperp-sub s4c)
@@ -1598,6 +1614,7 @@
         ;; full-resolution coordinates. px-sc scales scene-coordinate
         ;; painters (door face, glyph-mode enemy faces) back to
         ;; terminal coordinates.
+        linux-console?                     (boolean (get stats :linux-console?))
         px2?                               (boolean (get stats :px2?))
         px-sc                              (if px2? 2 1)
         svw                                (if px2? (php/intdiv (php/+ vw 1) 2) vw)
@@ -1633,7 +1650,7 @@
         pr-full                            (php/+ (pitch-rows (or (:pitch (:player world)) 0.0) vh)
                                                   (bob-rows bob-ph bob-int vh))
         bloody?                            (php/> (or (get stats :iframes) 0.0) 0.0)
-        ;; Walls + sky stay pure grayscale: enemy colours pop against
+        ;; Graphical terminals keep walls + sky grayscale: enemy colours pop against
         ;; neutral stonework, and far walls fade toward near-black
         ;; (shade-table[0] = code 232) like an unseen horizon. The FLOOR
         ;; gradient carries a per-level theme tint (#417): its base code
@@ -1650,7 +1667,7 @@
         ;; mode (2×svh instead of svh); at full detail it collapses back
         ;; to svh so the memo key degenerates to the pre-existing (svh, pr).
         sub-vh                             (if px2? (php/* 2 svh) svh)
-        grads                              (frame-gradients svh pitch-offset sub-vh pr-sub floor-base)
+        grads                              (frame-gradients svh pitch-offset sub-vh pr-sub floor-base linux-console?)
         sky-gradient                       (:sky grads)
         ;; Half-block sky: per-row ▀ cell stacking two sub-rows of the
         ;; horizon gradient (2× vertical smoothness). Row-constant, so it
@@ -1726,7 +1743,7 @@
           (cast-frame world svw scale))
         {:keys [dists hits sides wallxs floordxs floordys hxs hys]} cast-result
         scene-pd                           (if px2? (php/* 0.5 proj-dist) proj-dist)
-        tex-on?                            (wall-textures-enabled?)
+        tex-on?                            (and (not linux-console?) (wall-textures-enabled?))
         ;; Texture filter (#462): setting ORed with the env override.
         ;; Written as nested `if`s - an `or` in a binding value
         ;; closure-compiles (docs/performance.md).
@@ -1740,7 +1757,7 @@
         ;; PHEL_DOOM_NO_SUBPIXEL=1) AND the player setting (:subpixel in stats,
         ;; #332 Terminal.app compat). Default-on: a missing :subpixel key reads
         ;; as true, so the shipped render + golden fixtures stay byte-identical.
-        subpixel?                          (and (subpixel-enabled?)
+        subpixel?                          (and (not linux-console?) (subpixel-enabled?)
                                                 (not (php/=== false (get stats :subpixel))))
         ;; Truecolor distance-fog: floor cells emit 24-bit \e[48;2;r;g;b
         ;; instead of a nearest-256 code, removing the cube/grey-ramp snap
@@ -1898,6 +1915,7 @@
                              {:dists dists :hits hits :sides sides :wallxs wallxs
                               :hxs hxs :hys hys}
                              {:stbl stbl :ctbl ctbl
+                              :linux-console? linux-console?
                               :door-shade-now door-shade-now
                               :door-code-now  door-code-now
                               ;; Steady door brightness (calm 3D view): the
@@ -2289,7 +2307,7 @@
           ;; (it paints at terminal coordinates; the scene gradient is
           ;; half-res in pixel-doubled mode).
           floor-gradient-full (if px2?
-                                (floor-gradient-full-for vh floor-base)
+                                (floor-gradient-full-for vh floor-base linux-console?)
                                 floor-gradient)
           ;; SUB-row wall bounds for BOTH emitters (half a terminal row
           ;; of precision: 4 sub-rows per 2-terminal-row scene cell in
@@ -2357,7 +2375,7 @@
           (if px2?
             (emit-scene-px2 parts center-cap
                             vw vh svw svh
-                            sky-gradient sky-sub-codes floor-gradient blood-sky-gradient blood-cols
+                            sky-gradient sky-sub-codes floor-gradient blood-sky-gradient blood-cols linux-console?
                             floordxs floordys pfx pfy floor-dperp-sub floor-level-sub floor-dperp floor-level
                             tops bots shades-normal shades-top-edge shades-bot-edge shades-top-shadow shades-bot-shadow
                             shades-tex-u shades-tex-level shades-tex-px shades-tex-sz

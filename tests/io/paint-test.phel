@@ -3,7 +3,7 @@
   (:require phel.string :as str)
   (:require phel-doom.io.render.buffer :refer [buf-mk])
   (:require phel-doom.io.render.main :refer [frame->string])
-  (:require phel-doom.core.level :refer [checkpoint-layout])
+  (:require phel-doom.core.level :refer [checkpoint-layout config-for num-levels])
   (:require phel-doom.core.map :refer [parse-layout])
   (:require phel-doom.core.state :refer [new-player new-world rebuild-pgrid])
   (:require phel-doom-tests.io.render-fixtures :as fixture)
@@ -191,6 +191,52 @@
 (deftest test-intro-locked-level-says-find-the-key
   (is (php/str_contains (intro-str :blue) "FIND THE BLUE KEY") "locked level still names the key")
   (is (not (php/str_contains (intro-str :blue) "FIND THE EXIT")) "key cue wins over exit on a locked level"))
+
+(defn- splash [stats cols rows]
+  (php/implode "" (paint-intro-splash (buf-mk) stats cols rows)))
+
+(defn- intro-stats [n]
+  (let [cfg (config-for n)]
+    {:intro-secs 1.5 :level n :level-name (:name cfg) :door-lock (:door-lock cfg) :story (:story cfg)}))
+
+(deftest test-resizing-keeps-the-objective-above-the-weapon
+  (foreach [level [1 4 10]]
+    (let [stats (merge fixture/stats (intro-stats level))]
+      (foreach [[cols rows] [[80 24] [44 16] [80 24]]]
+        (let [frame  (frame->string fixture/world stats cols rows)
+              banner (splash stats cols (dec rows))]
+          (is (php/str_ends_with frame banner)
+              (str "nothing paints over the level " level " banner at " cols "x" rows)))))))
+
+(deftest test-campaign-banner-centres-each-story-and-keeps-the-objective
+  (foreach [n (range 1 (inc num-levels))]
+    (let [stats (intro-stats n)
+          story (or (:story stats) "")
+          goal  (get {4 "FIND THE BLUE KEY" 5 "FIND THE RED KEY" 7 "FIND THE YELLOW KEY"
+                      10 "KILL THE BOSS TO ESCAPE"} n "FIND THE EXIT")
+          out   (splash stats 80 24)
+          lines (php/preg_split "/\\x1b\\[[0-9]+;[0-9]+H/" out -1 php/PREG_SPLIT_NO_EMPTY)
+          width (strip-visible-width (php/aget lines 0))]
+      (is (= 6 (php/count lines)))
+      (is (str/contains? (php/aget lines 1) (php/strtoupper (:level-name stats))))
+      (is (str/contains? (php/aget lines 3) goal))
+      (is (str/contains? (php/aget lines 4) story))
+      (is (<= (+ 10 (php/mb_strwidth story)) width 80))
+      (foreach [line lines] (is (= width (strip-visible-width line)))))))
+
+(deftest test-intro-drops-the-story-before-the-objective
+  (is (= "09a446f638a723876257f1fb2641617b" (php/md5 (intro-str :blue))) "original banner without story")
+  (let [stats (assoc (intro-stats 10) :story (php/str_repeat "x" 42))
+        bare  (dissoc stats :story)]
+    (is (str/contains? (splash stats 52 24) (:story stats)))
+    (foreach [[cols rows] [[51 24] [80 5] [26 12]]]
+      (let [out (splash stats cols rows)]
+        (is (= (splash bare cols rows) out))
+        (is (str/contains? out "KILL THE BOSS TO ESCAPE"))
+        (is (<= (strip-visible-width (first (php/preg_split "/\\x1b\\[[0-9]+;[0-9]+H/" out -1 php/PREG_SPLIT_NO_EMPTY))) cols))))
+    (is (= "" (splash (assoc stats :intro-secs 0.0) 80 24)))
+    (is (= (splash bare 80 24) (splash (assoc stats :story "\e[2J") 80 24)))
+    (is (= (splash (assoc bare :wave 1) 80 24) (splash (assoc stats :wave 1) 80 24)))))
 
 ;; Reload-ready READY flash: a one-shot bright-green cue when the reload
 ;; cooldown finishes (gun hot again). Drives off :reload-ready-secs,

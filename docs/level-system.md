@@ -88,6 +88,7 @@ Optional:
 
 | Field | Meaning |
 |---|---|
+| `:story` | One line of up to 42 printable ASCII characters for the [opening banner](rendering.md#opening-banner). Each campaign room continues the story of a distant bell. |
 | `:layout`      | Hand-authored ASCII grid (vector of strings); bypasses `random-grid` |
 | `:phase-openings` | Wall cells opened at half the living final boss's starting health. |
 | `:lamps` | Fixed light sources at `[x y]` cells. The labyrinth and final arena use them. |

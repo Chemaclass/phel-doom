@@ -25,6 +25,8 @@
 
 `recur` carries `world`, timing, the key snapshot, `[rows cols]`, calibration state, pointer position and poll counter.
 
+While `:intro-secs` is positive, `frame-stats` reads the [opening banner](rendering.md#opening-banner) story from the campaign level catalogue. Loading a save preserves the remaining time. Endless and custom maps skip the story.
+
 ## tick-world
 
 `(tick-world world keys dt edges)` is a pure frame transition that returns the next world. The game loop and tests call it the same way.

@@ -180,12 +180,8 @@
   parts)
 
 (defn paint-intro-splash
-  "Centred banner showing 'LEVEL N · NAME' while :intro-secs > 0.
-   Appends an objective subtitle: 'FIND THE <COLOUR> KEY' on locked levels
-   (L4 blue / L5 red / L7 yellow), 'KILL THE BOSS TO ESCAPE' on the boss
-   level, and 'FIND THE EXIT' (orange, matching the compass exit arrow) on
-   plain levels - so the player always has a stated objective (issue #203).
-   Subtitle SGR matches the lock / exit colour so the cue reads at a glance."
+  "Centre the level and its colour-coded objective while the intro timer runs.
+   The quieter campaign story appears below the objective when it fits."
   [parts stats vw vh]
   (when (php/> (or (get stats :intro-secs) 0.0) 0.0)
     (let [wave     (:wave stats)
@@ -210,33 +206,40 @@
                      (php/=== lock :boss)   "\e[40;38;5;196;1m"
                      ;; Orange to match the compass exit-door arrow (SGR 214).
                      :else                  "\e[40;38;5;214;1m")
-          ;; Box width sized to the longer of title / subtitle so
-          ;; both lines fit symmetrically with the same 4-col pad.
-          inner    (php/max (php/mb_strlen title)
-                            (if subtitle (php/mb_strlen subtitle) 0))
-          bw       (php/+ inner 8)
+          line     (:story stats)
+          story    (when (and (not wave) (>= vh 10) (string? line)
+                              (= 1 (php/preg_match "/^[ -~]{1,42}$/D" line))
+                              (<= (+ 10 (php/mb_strwidth line)) vw))
+                     line)
+          inner    (php/max (php/mb_strwidth title) (php/mb_strwidth subtitle)
+                            (if story (php/mb_strwidth story) 0))
+          bw       (php/max 0 (php/min (php/- vw 2) (php/+ inner 8)))
           bar      (php/str_repeat "─" bw)
           centred  (fn [text]
-                     (let [pad-total (php/- bw (php/mb_strlen text))
+                     (let [visible   (php/mb_strimwidth text 0 bw)
+                           pad-total (php/- bw (php/mb_strwidth visible))
                            pad-l     (php/intdiv pad-total 2)
                            pad-r     (php/- pad-total pad-l)]
-                       (str (php/str_repeat " " pad-l) text
+                       (str (php/str_repeat " " pad-l) visible
                             (php/str_repeat " " pad-r))))
-          n-rows   (if subtitle 5 3)
+          n-rows   (if story 6 5)
           row0     (php/max 1 (php/- (php/intdiv vh 2) (php/intdiv n-rows 2)))
           col0     (php/max 1 (php/- (php/+ (php/intdiv vw 2) 1)
                                      (php/intdiv (php/+ bw 2) 2)))]
-      (buf-push parts
-                (str "\e[" row0 ";" col0 "H\e[40;93;1m┌" bar "┐"
-                     "\e[" (php/+ row0 1) ";" col0 "H\e[40;93;1m│" (centred title) "│"
-                     (if subtitle
-                       (str
-                        "\e[" (php/+ row0 2) ";" col0 "H\e[40;93;1m├" bar "┤"
-                        "\e[" (php/+ row0 3) ";" col0 "H\e[40;97m│" sub-sgr (centred subtitle) "\e[40;93;1m│"
-                        "\e[" (php/+ row0 4) ";" col0 "H\e[40;93;1m└" bar "┘")
-                       (str
-                        "\e[" (php/+ row0 2) ";" col0 "H\e[40;93;1m└" bar "┘"))
-                     "\e[0m"))))
+      (if (or (< vh 5) (< bw (php/mb_strwidth subtitle)))
+        (buf-push parts
+                  (str "\e[" (php/max 1 (php/intdiv vh 2)) ";"
+                       (php/max 1 (inc (php/intdiv (- vw (php/mb_strwidth subtitle)) 2)))
+                       "H" sub-sgr (php/mb_strimwidth subtitle 0 vw) "\e[0m"))
+        (buf-push parts
+                  (str "\e[" row0 ";" col0 "H\e[40;93;1m┌" bar "┐"
+                       "\e[" (php/+ row0 1) ";" col0 "H\e[40;93;1m│" (centred title) "│"
+                       "\e[" (php/+ row0 2) ";" col0 "H\e[40;93;1m├" bar "┤"
+                       "\e[" (php/+ row0 3) ";" col0 "H\e[40;97m│" sub-sgr (centred subtitle) "\e[40;93;1m│"
+                       (if story
+                         (str "\e[" (php/+ row0 4) ";" col0 "H│\e[0;40;37m" (centred story) "\e[40;93;1m│")
+                         "")
+                       "\e[" (php/+ row0 (dec n-rows)) ";" col0 "H\e[40;93;1m└" bar "┘\e[0m")))))
   parts)
 
 (defn paint-locked-bump

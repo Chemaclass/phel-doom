@@ -3,7 +3,7 @@
   (:require phel.string :as str)
   (:require phel-doom.core.level :refer [build-world])
   (:require phel-doom.core.engine :refer [mark-visible-cells])
-  (:require phel-doom.core.state :refer [rebuild-pgrid])
+  (:require phel-doom.core.state :refer [rebuild-pgrid new-world new-player])
   (:require phel-doom.core.rng :as rng)
   (:require phel-doom-tests.io.render-fixtures :refer [world stats])
   (:require phel-doom.io.render.frame-math :refer [halfblock build-sky-halfblock])
@@ -511,3 +511,55 @@
 (deftest test-an-attacking-enemy-renders-a-different-frame
   (is (not (= (frame->string (world-with-attacker :attacking) stats 120 30)
               (frame->string (world-with-attacker :aware) stats 120 30)))))
+
+(def console-room
+  (assoc (new-world [[1 1 1 1 1 1 1 1 1]
+                     [1 0 0 0 0 0 0 0 1]
+                     [1 0 0 0 0 0 0 0 1]
+                     [1 0 0 0 0 0 0 0 1]
+                     [1 0 0 0 0 0 0 0 1]
+                     [1 0 0 0 0 0 0 0 1]
+                     [1 0 0 0 0 0 0 0 1]
+                     [1 0 0 0 0 0 0 0 1]
+                     [1 1 1 1 1 1 1 1 1]]
+                    (new-player 3.5 3.5 (/ php/M_PI 4.0)))
+         :hide-weapon? true))
+
+(defn- console-scene [scene-stats]
+  (let [frame (frame->string console-room scene-stats 80 24)
+        rows  (php/explode "\n" frame)]
+    (php/implode "\n" (php/array_slice rows 0 22))))
+
+(deftest test-linux-console-scene-uses-solid-distinct-surfaces
+  (foreach [px2? [false true]]
+    (let [scene (console-scene (assoc stats :linux-console? true :subpixel false :px2? px2?))]
+      (is (str/contains? scene "\e[40m") "black sky")
+      (is (str/contains? scene "\e[42m") "green floor")
+      (is (str/contains? scene "\e[47m") "light wall")
+      (is (str/contains? scene "\e[46m") "other wall orientation")
+      (is (not (str/contains? scene "\e[48;5;")) "no extended-colour texture pixels"))))
+
+(deftest test-linux-console-keeps-a-visible-secret-wall-clue
+  (foreach [px2? [false true]]
+    (foreach [side [0 1]]
+      (let [console-stats (assoc stats :linux-console? true :subpixel false :px2? px2?)
+            [x y]         (if (= side 0) [8 4] [4 8])
+            player        (if (= side 0) (new-player 3.5 4.5 0.0) (new-player 4.5 3.5 (/ php/M_PI 2.0)))
+            room          (fn [code] (assoc (new-world (assoc-in (:grid console-room) [y x] code) player) :hide-weapon? true))
+            plain         (frame->string (room 1) console-stats 80 24)
+            secret        (frame->string (room 6) console-stats 80 24)
+            mark          (if (= side 0) "\e[0;30;47m." "\e[0;30;46m.")]
+        (is (not (= plain secret)) "secret walls keep a clue with textures disabled")
+        (is (str/contains? secret mark) "dark ASCII dot marks the wall")
+        (is (not (str/contains? plain mark)))
+        (is (not (str/contains? secret "\e[48;5;")))
+        (is (= secret (frame->string (room 6) console-stats 80 24)))
+        (is (= plain (frame->string (room 1) console-stats 80 24)))))))
+
+(deftest test-non-console-scene-is-unchanged-after-console-render
+  (foreach [px2? [false true]]
+    (let [ordinary (assoc stats :px2? px2?)
+          baseline (console-scene ordinary)]
+      (console-scene (assoc ordinary :linux-console? true :subpixel false))
+      (is (= baseline (console-scene ordinary)))
+      (is (= baseline (console-scene (assoc ordinary :linux-console? false)))))))

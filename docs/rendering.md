@@ -68,11 +68,9 @@ For full fidelity there: set Preferences -> Profiles -> Text **line spacing to 1
 
 The Linux virtual console (`TERM=linux`, Ctrl+Alt+F3 with no X11 or Wayland) has **16 colours**. It accepts `38;5;n` and `48;5;n` but folds them to its palette, and folds foreground and background differently, so a `▀` cell shows one colour in its top half and an unrelated one in its bottom half. The sub-pixel scene breaks into mismatched bands (#545).
 
-`load-settings` reads `$TERM` too. On `linux`, a player with no saved choice gets `Sub-pixel` **off** (`io/input.linux-console?` feeds the same `seams?` argument of `resolve-subpixel`, same precedence as Terminal.app) and `HUD glyphs` **ascii**, since console fonts lack the keycard, half-heart and info symbols. Sky, floor and wall bodies then paint one background colour per cell. Wall top and bottom edge cells, enemy sprites and the weapon viewmodel still use `▀` / `▄` with two colours.
+`load-settings` reads `$TERM` too. On `linux`, a player with no saved choice gets `Sub-pixel` **off** (`io/input.linux-console?` feeds the same `seams?` argument of `resolve-subpixel`, same precedence as Terminal.app) and `HUD glyphs` **ascii**, since console fonts lack the keycard, half-heart and info symbols. With that default, walls use a solid colour for each orientation, including their top and bottom edges. A dotted top edge marks a secret wall. A black sky and green floor replace gradients and textures. Sprites and the viewmodel still use half blocks. Turning Sub-pixel on restores the textured scene.
 
 The title shows keyboard controls even at 80x24, where the full Linux console notice does not fit. The Controls page and level 1 hint also use the keyboard bindings when the player turns the mouse off in Settings.
-
-The scene stays coarse there: 16 colours flatten the fog ramp and the textures. There is no dedicated 16-colour path. A graphical terminal gives the full picture.
 
 ## Per-column shade composition
 

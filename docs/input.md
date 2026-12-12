@@ -219,7 +219,7 @@ A focus change or a resize can make a terminal drop mouse tracking. `rearm-mouse
 | iTerm2, Terminal.app | Visible: no XTSMPOINTER, no setting |
 | kitty, WezTerm, Ghostty, Alacritty | Visible: hidden only when idle or typing |
 
-Terminal support limits pointer hiding. The centre crosshair remains the aim point, and edge pan keeps turning. `pointer-limit-notice` checks `$TERM_PROGRAM`; for iTerm2, Apple Terminal, VS Code and Ghostty the start menu says the arrow is cosmetic.
+Terminal support limits pointer hiding. The centre crosshair remains the aim point, and edge pan keeps turning. With the mouse on, `pointer-limit-notice` checks `$TERM_PROGRAM`. The full start menu on iTerm2, Apple Terminal, VS Code and Ghostty says the arrow is cosmetic.
 
 `paint-crosshair` draws at row `svh/2`, col `cols/2`. With the mouse on, Crosshair style `off` still draws `·`. With it off, `off` hides the idle crosshair. The hit marker (`✗` kill, `×` wound) always shows.
 

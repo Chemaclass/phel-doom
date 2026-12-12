@@ -70,6 +70,8 @@ The Linux virtual console (`TERM=linux`, Ctrl+Alt+F3 with no X11 or Wayland) has
 
 `load-settings` reads `$TERM` too. On `linux`, a player with no saved choice gets `Sub-pixel` **off** (`io/input.linux-console?` feeds the same `seams?` argument of `resolve-subpixel`, same precedence as Terminal.app) and `HUD glyphs` **ascii**, since console fonts lack the keycard, half-heart and info symbols. Sky, floor and wall bodies then paint one background colour per cell. Wall top and bottom edge cells, enemy sprites and the weapon viewmodel still use `▀` / `▄` with two colours.
 
+The title shows keyboard controls even at 80x24, where the full Linux console notice does not fit. The Controls page and level 1 hint also use the keyboard bindings when the player turns the mouse off in Settings.
+
 The scene stays coarse there: 16 colours flatten the fog ramp and the textures. There is no dedicated 16-colour path. A graphical terminal gives the full picture.
 
 ## Per-column shade composition
@@ -236,7 +238,7 @@ Style comes from the Crosshair setting; position is the mouse aim cell, or the s
 
 **Message line (#456).** Row 3, left-aligned: `Picked up the BLUE keycard.`, `You got the SHOTGUN!`, a slot switch. World fields `:msg-text` / `:msg-secs` (`state/push-msg`, 2.0 s), decayed in `combat/decay-timers`. `message-visible?` needs text, time left and `vh >= 8`. It clips at the minimap's left margin, since the panel also starts on row 3. Before it, every pickup was the same tink.
 
-**Hint strip (#467).** One dim steady line at the bottom for up to 15 s on level 1: `WASD move   mouse / arrows look   SPACE fire   F use   H help`. It retires once the player has moved, turned and fired (`note-hint-progress`). Hidden under `vh` 12.
+**Hint strip (#467).** A dim line at the bottom of level 1 shows how to move, look, fire, use and open help. It includes the mouse only when `:mouse` is on. The hint disappears after 15 seconds or once the player has moved, turned and fired (`note-hint-progress`). It stays hidden below `vh` 12.
 
 Quick-saves omit the message and hint strip.
 

@@ -7,7 +7,7 @@
 | # | Name | Room | Lock | Enemies | Chase | `:walls` | Theme | Weapon debut |
 |---|---|---|---|---|---|---|---|---|
 | 1 | imps | checkpoint 22x16 | - | 4 imps | 0.8 | 12 | base | - |
-| 2 | demons | layout 24x18 | - | 5 demons, 2 imps | 1.0 | 12 | steel | shotgun |
+| 2 | demons | depot 24x18 | - | 5 demons, 2 imps | 1.0 | - | steel | shotgun |
 | 3 | cacodemons | layout 28x24 | - | 3 cacos, 2 demons, 2 imps | 1.2 | 18 | steel | chaingun |
 | 4 | barons | fortress 44x28 | blue | 3 barons, 4 demons, 2 imps | 1.4 | - | moss | chainsaw |
 | 5 | cyberdemons | layout 30x26 | red | 2 cybers, 4 imps | 1.6 | 22 | clay | rocket |
@@ -19,7 +19,8 @@
 
 - **Checkpoint** (L1) keeps the entrance clear and scatters obstacles in the yard.
 - **Procgen** (L9): `random-grid` builds the room from `:size` and `:walls`.
-- **Fixed shell** (L2, L3, L5-L8) starts with an empty bordered room and a spawn point. Each run scatters `:walls` groups of walls inside.
+- **Depot** (L2) has two banks of storage bays and a return loop.
+- **Fixed shell** (L3, L5-L8) starts with an empty bordered room and a spawn point. Each run scatters `:walls` groups of walls inside.
 - **Fortress** (L4) has two wings, a blue gate, a secret alcove and a switch that opens a shortcut.
 - **Hand-authored arena** (L10): the layout pins walls, 2 secrets and 2 switches. No random walls: switch targets are fixed cells.
 
@@ -36,6 +37,10 @@ Level 1 starts at `[2.5 13.5]` facing east. The lane turns north at column 7 bet
 The opening check keeps this heading when at least two tiles are clear. A nearby exit stays in view.
 
 If the view is blocked, `opening-angle` tries the other seven directions in clockwise 45-degree steps. It picks the first with four clear tiles. If none qualifies, it keeps the longest view, breaking ties in favour of the first direction checked. This uses no extra random numbers, so the same seed keeps the same map, enemies and pickups.
+
+### Level 2 storage depot
+
+The player starts at `[11.5 15.5]` facing north along the loading aisle. Narrow aisles on either side connect across row 8 and at both ends of the shelves. The seed varies the pickups and selects an exit on the far wall of the north bay at column 6, 11 or 16.
 
 ### Level 4 fortress
 

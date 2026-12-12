@@ -8,7 +8,7 @@
   (:require phel-doom.core.level  :refer [build-endless build-world num-levels secret-trophies])
   (:require phel-doom.core.map :refer [cell-floor cell-secret cell-wall find-door-cell passable? toggle-switch])
   (:require phel-doom.core.rng    :as rng)
-  (:require phel-doom.commands.play  :refer [tick-world frame-stats resumed-pause? step-pause-menu
+  (:require phel-doom.commands.play  :refer [music-arrangement tick-world frame-stats resumed-pause? step-pause-menu
                                              apply-mouse-look clamp-frame-ms adopt-loaded-world
                                              start-run-stats merge-run-stats record-difficulty milestone-events daily-entry daily-conflict door-result
                                              poll-size? resize-poll-frames restart-show-map?
@@ -1358,3 +1358,28 @@
                 (let [world (tick-world (assoc (quiet-room :moss) :sound-on sound?) "" 0.25 no-edges)]
                   [(:player world) (:kills world) (:lives world) (rng/int! 1000000) (:grid (build-world 9 10))]))]
     (is (= (trial true) (trial false)))))
+
+(defn- alert-room []
+  (with-enemies (new-world open-grid (new-player 5.0 5.0 0.0))
+                [(assoc (new-enemy 7.5 5.0) :state :aware)]))
+
+(deftest test-encounter-music-needs-five-uninterrupted-quiet-seconds
+  (let [calm    (assoc (alert-room) :enemies [])
+        alert   (tick-world (alert-room) "" 0.25 no-edges)
+        cover   (tick-world (assoc alert :enemies []) "" 4.75 no-edges)
+        paused  (tick-world (assoc cover :paused true) "" 20.0 no-edges)
+        again   (tick-world (assoc cover :enemies (:enemies (alert-room))) "" 0.25 no-edges)
+        quiet   (tick-world (assoc again :enemies []) "" 4.75 no-edges)
+        settled (tick-world quiet "" 0.25 no-edges)]
+    (is (= :explore (music-arrangement calm)))
+    (foreach [world [alert cover paused again quiet]]
+      (is (= :danger (music-arrangement world))))
+    (is (= :explore (music-arrangement settled)))))
+
+(deftest test-encounter-music-tracks-danger-even-while-muted
+  (let [muted    (tick-world (alert-room) "" 0.25 (assoc no-edges :toggle-sound true))
+        restored (tick-world (assoc muted :enemies []) "" 0.5 (assoc no-edges :toggle-sound true))]
+    (is (not (:sound-on muted)))
+    (is (= :danger (music-arrangement muted)))
+    (is (:sound-on restored))
+    (is (= :danger (music-arrangement restored)))))

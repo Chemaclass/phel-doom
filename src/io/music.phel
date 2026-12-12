@@ -1,5 +1,5 @@
 (ns phel-doom.io.music
-  (:require phel-doom.io.sound :refer [audio-player]))
+  (:require phel-doom.io.sound :refer [audio-player write-wav!]))
 
 ;; ---------------------------------------------------------------------
 ;; Background OST loop (issue #158).
@@ -10,24 +10,7 @@
 ;; metal songs. So this is an ORIGINAL procedural composition — no WAD,
 ;; no shipped file.
 ;;
-;; To avoid the 3-second riff looping audibly, we don't play one fixed
-;; clip. session-riff concatenates several ornamented sections (variant-
-;; riff — the ostinato with random 3rd/5th/octave stabs over the root
-;; chug) into ONE long continuous track, seeded off the pid so every
-;; session sounds fresh. It is baked once into a temp WAV and looped
-;; whole by a backgrounded `sh`, so there are no player-relaunch gaps
-;; between sections — only a brief one at the (much rarer) track wrap.
-;; Rides the Music slider.
-;;
-;; The loop guards on `kill -0 <game-pid>` each iteration, so a crashed
-;; / SIGKILLed game self-terminates the music within one clip instead of
-;; orphaning a forever-looping player. Lifecycle is driven from
-;; commands/play: start-music! when gameplay begins, stop-music! on
-;; teardown, sync-music! on the N (sound) toggle, and pause-music! /
-;; resume-music! (SIGSTOP/SIGCONT) on the pause edge so the OST freezes
-;; with the game and resumes where it left off. All entry points are
-;; no-ops under PHEL_DOOM_SILENT and on hosts with no audio player.
-;; ---------------------------------------------------------------------
+;; Both arrangements share one session riff. Only the active one has a player.
 
 (def sample-rate 22050)
 
@@ -38,16 +21,14 @@
   0.5)
 
 (def volume
-  "Current afplay -v playback value for the OST (other players ignore
-   it). Driven live from the settings Music slider via set-music-volume!.
+  "Music playback level for players with a volume control. Driven live from the settings Music slider via set-music-volume!.
    0.0 means 'no soundtrack'. Default matches a 50% Music setting, low
    enough that footsteps / shots still cut through."
   (atom 0.25))
 
 (def proc
-  "Session state for the loop process: `:pid` of the backgrounded
-   shell, or nil when not running."
-  (atom {:pid nil}))
+  "Session tracks and the single player owned by this game."
+  (atom {:pid nil :arrangement :explore :enabled? false :paused? false :tracks nil}))
 
 (def doom-riff
   "An ORIGINAL driving riff in E minor (license-clean — not the E1M1
@@ -196,115 +177,112 @@
            (php/pack "V" data-len)
            data))))
 
-(defn- music-path-prefix
-  "Temp-path stem for this game process's baked track. The pid keeps
-   concurrent games from clobbering each other and lets stop-music! /
-   pause-music! target exactly this session's process by pattern."
-  []
-  (str (php/sys_get_temp_dir) "/phel-doom-music-" (php/getmypid)))
+(defn arrangement-riff [arrangement seed]
+  (let [source (session-riff seed)
+        out    (php/array)]
+    (dotimes [i (php/count source)]
+      (let [note (php/aget source i)]
+        (php/array_push out
+                        (if (= arrangement :explore)
+                          (assoc note :midi (if (odd? i) -1 (:midi note))
+                                 :dur (* 1.25 (:dur note)))
+                          note))))
+    out))
 
-(defn- music-path []
-  (str (music-path-prefix) ".wav"))
+(defn- remove-tracks! [tracks]
+  (foreach [path (vals tracks)]
+    (when (and path (php/is_file path)) (php/unlink path))))
 
-(defn- ensure-wav!
-  "Bake this session's continuous track once (idempotent: an existing
-   file is reused, so a volume-driven restart doesn't re-synth). Seeded
-   off the pid, so a new game gets fresh 3/5/8 colourings. Returns the
-   path, or nil if the write failed."
-  []
-  (let [path (music-path)]
-    (if (php/file_exists path)
-      path
-      (let [ok (php/file_put_contents
-                path
-                (riff-wav-bytes sample-rate (session-riff (php/* (php/getmypid) 100))))]
-        (if (php/=== false ok) nil path)))))
+(defn- prepare-wavs! []
+  (let [seed   (php/* (php/getmypid) 100)
+        bake   (fn [arrangement]
+                 (write-wav! (str "phel-doom-music-" (name arrangement) "-")
+                             (riff-wav-bytes sample-rate (arrangement-riff arrangement seed))))
+        tracks {:explore (bake :explore) :danger (bake :danger)}]
+    (if (and (:explore tracks) (:danger tracks))
+      (swap! proc assoc :tracks tracks)
+      (do (remove-tracks! tracks) nil))))
 
-(defn- loop-command
-  "The backgrounded shell that re-plays the continuous track `path` while
-   the game process (`ppid`) is alive. The whole session track loops as
-   one file, so the only silence is the brief player relaunch at the wrap
-   — not between sections. afplay gets a -v volume; others just play the
-   file. `& echo $!` prints the shell's PID so the caller can track +
-   kill it."
-  [player path ^int ppid]
-  (let [vol (if (php/=== player "afplay")
-              (str " -v " (php/number_format @volume 3))
-              "")]
-    (str "sh -c 'while kill -0 " ppid " 2>/dev/null; do "
-         player vol " " (php/escapeshellarg path) " >/dev/null 2>&1; "
-         "done' >/dev/null 2>&1 & echo $!")))
+(defn- stop-loop! []
+  (when-let [handle (:handle @proc)]
+    ;; A stopped player cannot handle TERM until resumed.
+    (php/proc_terminate handle 9)
+    (php/proc_close handle)
+    (swap! proc assoc :pid nil :handle nil)))
 
-(defn start-music!
-  "Begin the OST loop if it isn't already running. No-op under
-   PHEL_DOOM_SILENT, when no audio player is on PATH, when the WAV can't
-   be written, or when the music volume is 0 (player muted music in
-   settings). Idempotent: a second call while running does nothing."
-  []
-  (when (and (not (silent?))
-             (php/> @volume 0.0)
-             (nil? (:pid @proc)))
-    (let [player (audio-player)]
-      (when player
-        (let [path (ensure-wav!)]
-          (when path
-            (let [out (php/array)]
-              (php/exec (loop-command player path (php/getmypid)) out)
-              (let [pid (php/intval (or (php/aget out 0) 0))]
-                (when (php/> pid 0)
-                  (swap! proc assoc :pid pid))))))))))
+(defn music-command [player path volume]
+  (cond
+    (or (= player "afplay") (= player "play"))
+    (php/array player "-v" (php/number_format volume 3) path)
+    (= player "paplay")
+    (php/array player (str "--volume=" (php/intval (php/round (* 65536 volume)))) path)
+    :else                                      (php/array player path)))
 
-(defn stop-music!
-  "Stop the OST loop immediately: kill the loop shell (so it can't
-   relaunch) then any player still playing our temp file. No-op when
-   nothing is running. Safe to call on every teardown path."
-  []
-  (let [pid (:pid @proc)]
-    (when pid
-      ;; Wake first: a SIGSTOP-paused player can't receive the kill until
-      ;; it continues, so resume it before tearing down.
-      (php/exec (str "pkill -CONT -f " (php/escapeshellarg (music-path-prefix)) " 2>/dev/null"))
-      (php/exec (str "kill " pid " 2>/dev/null"))
-      (php/exec (str "pkill -f " (php/escapeshellarg (music-path-prefix)) " 2>/dev/null"))
-      ;; Drop this session's baked track so temp doesn't accumulate.
-      (php/exec (str "rm -f " (php/escapeshellarg (music-path-prefix)) "*.wav 2>/dev/null"))
-      (swap! proc assoc :pid nil))))
+(defn- start-loop! []
+  (when (and (not (silent?)) (:enabled? @proc) (not (:paused? @proc))
+             (:tracks @proc) (> @volume 0.0) (nil? (:pid @proc))
+             (php/function_exists "proc_open"))
+    (when-let [player (audio-player)]
+      (let [pipes  (php/array)
+            path   (get (:tracks @proc) (:arrangement @proc))
+            cmd    (music-command player path @volume)
+            spec   (php/array (php/array "file" "/dev/null" "r")
+                              (php/array "file" "/dev/null" "w")
+                              (php/array "file" "/dev/null" "w"))
+            handle (php/proc_open cmd spec pipes)]
+        (when (php/is_resource handle)
+          (swap! proc assoc :handle handle :pid (php/aget (php/proc_get_status handle) "pid")))))))
 
-(defn pause-music!
-  "Suspend the OST in place so it resumes exactly where it left off:
-   SIGSTOP the player (and its loop shell) via the session pattern. The
-   loop shell is blocked waiting on the player, so it can't relaunch while
-   paused. No-op when nothing is running. Idempotent."
-  []
-  (when (:pid @proc)
-    (php/exec (str "pkill -STOP -f " (php/escapeshellarg (music-path-prefix)) " 2>/dev/null"))))
+(defn tick-music! []
+  (when-let [handle (:handle @proc)]
+    (let [status (php/proc_get_status handle)]
+      (when-not (php/aget status "running")
+        (php/proc_close handle)
+        (swap! proc assoc :pid nil :handle nil)
+        (when (= 0 (php/aget status "exitcode"))
+          (start-loop!))))))
 
-(defn resume-music!
-  "Resume a paused OST (SIGCONT) from where it was suspended. No-op when
-   nothing is running. Idempotent (CONT on a running process is harmless)."
-  []
-  (when (:pid @proc)
-    (php/exec (str "pkill -CONT -f " (php/escapeshellarg (music-path-prefix)) " 2>/dev/null"))))
+(defn- prepare-playback! []
+  (when (and (:session? @proc) (not (silent?)) (> @volume 0.0)
+             (php/function_exists "proc_open") (audio-player))
+    (when (or (:tracks @proc) (prepare-wavs!))
+      (start-loop!))))
 
-(defn set-music-volume!
-  "Set the OST playback volume (clamped [0.0, 1.0]) from the settings
-   page. When the loop is already running, restart it so the new -v
-   takes effect immediately: a volume of 0 stops the soundtrack, any
-   positive value relaunches at the new level. When nothing is running,
-   just store the value so the next start-music! uses it."
-  [^float v]
-  (let [cv       (php/max 0.0 (php/min 1.0 v))
-        running? (boolean (:pid @proc))]
-    (reset! volume cv)
-    (when running?
-      (stop-music!)
-      (when (php/> cv 0.0)
-        (start-music!)))))
+(defn start-music! []
+  (swap! proc assoc :session? true :enabled? true)
+  (prepare-playback!))
 
-(defn sync-music!
-  "Start or stop the OST to match the sound-on flag. Called when the
-   player toggles sound (N)."
-  [sound-on?]
-  (if sound-on?
-    (start-music!)
-    (stop-music!)))
+(defn stop-music! []
+  (stop-loop!)
+  (when-let [tracks (:tracks @proc)] (remove-tracks! tracks))
+  (reset! proc {:pid nil :arrangement :explore :enabled? false :paused? false :tracks nil}))
+
+(defn pause-music! []
+  (when-not (:paused? @proc)
+    (swap! proc assoc :paused? true)
+    (when-let [pid (:pid @proc)]
+      (php/exec (str "kill -STOP " pid " 2>/dev/null")))))
+
+(defn resume-music! []
+  (when (:paused? @proc)
+    (swap! proc assoc :paused? false)
+    (if-let [pid (:pid @proc)]
+      (php/exec (str "kill -CONT " pid " 2>/dev/null"))
+      (start-loop!))))
+
+(defn set-arrangement! [arrangement]
+  (when (and (contains? #{:explore :danger} arrangement) (not= arrangement (:arrangement @proc)))
+    (stop-loop!)
+    (swap! proc assoc :arrangement arrangement)
+    (start-loop!)))
+
+(defn set-music-volume! [^float v]
+  (let [cv (php/max 0.0 (php/min 1.0 v))]
+    (when (not= cv @volume)
+      (stop-loop!)
+      (reset! volume cv)
+      (prepare-playback!))))
+
+(defn sync-music! [sound-on?]
+  (swap! proc assoc :enabled? (boolean sound-on?))
+  (if sound-on? (start-loop!) (stop-loop!)))

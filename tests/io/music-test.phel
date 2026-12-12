@@ -3,7 +3,7 @@
   (:require phel-doom.io.sound :as sound)
   (:require phel-doom.io.music :refer [riff-wav-bytes doom-riff variant-riff
                                        session-riff track-sections variant-reps
-                                       tick-music! sync-music! start-music! stop-music! pause-music! resume-music! set-arrangement! arrangement-riff proc
+                                       music-command tick-music! sync-music! start-music! stop-music! pause-music! resume-music! set-arrangement! arrangement-riff proc
                                        volume set-music-volume!]))
 
 ;; ---------------------------------------------------------------------
@@ -159,8 +159,11 @@
       (php/chmod fake 448)
       (php/putenv "PHEL_DOOM_SILENT=0")
       (reset! sound/state (assoc saved-sound :player fake :probed true))
-      (set-music-volume! 0.25)
+      (set-music-volume! 0.0)
       (start-music!)
+      (is (nil? (:tracks @proc)))
+      (is (nil? (:pid @proc)))
+      (set-music-volume! 0.25)
       (let [calm   (get-in @proc [:tracks :explore])
             danger (get-in @proc [:tracks :danger])]
         (is (some? (:pid @proc)))
@@ -194,8 +197,18 @@
         (is (some? (:pid @proc)))
         (set-music-volume! 0.0)
         (is (nil? (:pid @proc)))
+        (swap! sound/state assoc :player "true")
         (set-music-volume! 0.5)
-        (is (some? (:pid @proc)))
+        (let [ended (:pid @proc)]
+          (is (some? ended))
+          (swap! sound/state assoc :player fake)
+          (loop [tries 200]
+            (when (and (pos? tries) (= ended (:pid @proc)))
+              (php/usleep 10000)
+              (tick-music!)
+              (recur (dec tries))))
+          (is (some? (:pid @proc)))
+          (is (not= ended (:pid @proc))))
         (is (= :danger (:arrangement @proc)))
         (stop-music!)
         (is (nil? (:pid @proc)))
@@ -228,3 +241,11 @@
         (reset! sound/state saved-sound)
         (if (false? saved-silent) (php/putenv "PHEL_DOOM_SILENT")
             (php/putenv (str "PHEL_DOOM_SILENT=" saved-silent)))))))
+
+(deftest test-player-volume-flags
+  (foreach [player ["afplay" "play"]]
+    (let [args (music-command player "track" 0.25)]
+      (is (= "-v" (php/aget args 1)))
+      (is (= "0.250" (php/aget args 2)))))
+  (is (= "--volume=16384" (php/aget (music-command "paplay" "track" 0.25) 1)))
+  (is (= "track" (php/aget (music-command "aplay" "track" 0.25) 1))))

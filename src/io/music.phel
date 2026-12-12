@@ -21,8 +21,7 @@
   0.5)
 
 (def volume
-  "Current afplay -v playback value for the OST (other players ignore
-   it). Driven live from the settings Music slider via set-music-volume!.
+  "Music playback level for players with a volume control. Driven live from the settings Music slider via set-music-volume!.
    0.0 means 'no soundtrack'. Default matches a 50% Music setting, low
    enough that footsteps / shots still cut through."
   (atom 0.25))
@@ -211,6 +210,14 @@
     (php/proc_close handle)
     (swap! proc assoc :pid nil :handle nil)))
 
+(defn music-command [player path volume]
+  (cond
+    (or (= player "afplay") (= player "play"))
+    (php/array player "-v" (php/number_format volume 3) path)
+    (= player "paplay")
+    (php/array player (str "--volume=" (php/intval (php/round (* 65536 volume)))) path)
+    :else                                      (php/array player path)))
+
 (defn- start-loop! []
   (when (and (not (silent?)) (:enabled? @proc) (not (:paused? @proc))
              (:tracks @proc) (> @volume 0.0) (nil? (:pid @proc))
@@ -218,9 +225,7 @@
     (when-let [player (audio-player)]
       (let [pipes  (php/array)
             path   (get (:tracks @proc) (:arrangement @proc))
-            cmd    (if (= player "afplay")
-                     (php/array player "-v" (php/number_format @volume 3) path)
-                     (php/array player path))
+            cmd    (music-command player path @volume)
             spec   (php/array (php/array "file" "/dev/null" "r")
                               (php/array "file" "/dev/null" "w")
                               (php/array "file" "/dev/null" "w"))
@@ -237,11 +242,15 @@
         (when (= 0 (php/aget status "exitcode"))
           (start-loop!))))))
 
-(defn start-music! []
-  (swap! proc assoc :enabled? true)
-  (when (and (not (silent?)) (audio-player))
+(defn- prepare-playback! []
+  (when (and (:session? @proc) (not (silent?)) (> @volume 0.0)
+             (php/function_exists "proc_open") (audio-player))
     (when (or (:tracks @proc) (prepare-wavs!))
       (start-loop!))))
+
+(defn start-music! []
+  (swap! proc assoc :session? true :enabled? true)
+  (prepare-playback!))
 
 (defn stop-music! []
   (stop-loop!)
@@ -272,7 +281,7 @@
     (when (not= cv @volume)
       (stop-loop!)
       (reset! volume cv)
-      (start-loop!))))
+      (prepare-playback!))))
 
 (defn sync-music! [sound-on?]
   (swap! proc assoc :enabled? (boolean sound-on?))

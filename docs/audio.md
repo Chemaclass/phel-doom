@@ -73,7 +73,7 @@ Every shot plays a report at a volume based on distance to the enemy hit or, on 
 The settings page ([settings.md](settings.md)) drives two levels:
 
 - **SFX**: `set-sfx-scalar!` stores a 0..1 multiplier that `play-sfx!` applies to every event. 0 mutes with no bell fallback. The first audio probe merges into the sound state instead of replacing it, so a scalar set before the first sound survives.
-- **Music**: `set-music-volume!` restarts the loop at the new level. 0 stops the soundtrack. Only `afplay` takes a music volume; other players ignore it.
+- **Music**: `set-music-volume!` restarts the loop at the new level. 0 stops the soundtrack. `afplay`, `paplay` and `play` support volume changes. `aplay` only supports on and off.
 
 The N key toggles `:sound-on`: mute is instant, in-flight sounds finish, and the OST starts or stops (`sync-music!`). `PHEL_DOOM_SILENT=1` (set by `composer test`) gates all output. `io/sound` also mutes itself when running under `phel test`.
 
@@ -83,7 +83,7 @@ An original procedural riff in E minor evokes DOOM without its copyrighted sound
 
 - `doom-riff` is an eighth-note ostinato. `variant-riff` adds random 3rd/5th/octave stabs over the root hits. `session-riff` chains 8 such sections into one track, seeded off the PID, so each session sounds different.
 - `riff-wav-bytes` synthesises a 16-bit mono 22050 Hz WAV. Each note is a fundamental, a sub-octave and two harmonics under an envelope that returns to zero, so section joins and the loop wrap are click-free.
-- At session start the game prepares two temporary WAV files from the same material. Exploration extends each beat by a quarter and leaves every other beat silent. Danger uses the full riff at its original pace.
+- At session start, or when the player first raises Music above zero in settings, the game prepares two temporary WAV files from the same material. Exploration extends each beat by a quarter and leaves every other beat silent. Danger uses the full riff at its original pace.
 
 A living enemy that sees the player, attacks or flinches starts the danger arrangement. An incoming projectile also counts. The game returns to exploration after five uninterrupted seconds without danger. Brief cover keeps the same player running. Pause and help freeze this timer.
 

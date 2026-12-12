@@ -3,7 +3,7 @@
   (:require phel.string :as str)
   (:require phel-doom.core.state :refer [advance-game-time backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle toggle-debug toggle-map toggle-pause toggle-sound])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? toggle-switch])
-  (:require phel-doom.glue.controls :refer [continue-pressed? daily-pressed? milestones-pressed? wheel-weapon-step refresh-from-keys key-states rising-edges
+  (:require phel-doom.glue.controls :refer [continue-pressed? daily-pressed? milestones-pressed? milestone-action wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
   (:require phel-doom.core.physics  :refer [apply-physics tick-heartbeat tick-blood-drops tick-stamina])
   (:require phel-doom.core.engine   :refer [mark-visible-cells])
@@ -1138,7 +1138,7 @@
                   (quit-confirmed? world (:quit-request edges))
                   (interrupted?))
               (do (when (:paused world) (persist-settings! world))
-                  :quit)
+                  (result-end :quit world t-start now))
 
               :else
               ;; Stamp the scene height AND width the renderer will use this
@@ -1213,27 +1213,23 @@
                     (music/pause-music!)
                     (music/resume-music!)))
                 (cond
-                  ;; Pause-menu Quit / Restart (#203): hand the run
-                  ;; lifecycle the same signals the end screen uses. Persist
-                  ;; settings first (Quit never hits the resume transition).
-                  (= (:pause-action world') :quit)
-                  (do (persist-settings! world') :quit)
-                  (= (:pause-action world') :restart)
-                  (do (persist-settings! world') :restart)
-                  (php/<= (:lives world') 0)          (do (death-beat! world' fps frame-ms rows cols px2?)
-                                                          (result-end :game-over world' t-start now))
-                  (on-door? world')                   (do (play-door-sfx world')
-                                                          (door-result world' t-start now))
-                  :else                               (recur world' now ms
-                                                             (fps-from-ms ms)
-                                                             now-keys
-                                                             [rows cols]
-                                                             cal'
-                                                             drawn'
-                                                             (:pos look)
-                                                             size
-                                                             (php/+ poll-frame 1)
-                                                             [trows tcols]))))))))))
+                  (:pause-action world')
+                  (do (persist-settings! world')
+                      (result-end (:pause-action world') world' t-start now))
+                  (php/<= (:lives world') 0) (do (death-beat! world' fps frame-ms rows cols px2?)
+                                                 (result-end :game-over world' t-start now))
+                  (on-door? world')          (do (play-door-sfx world')
+                                                 (door-result world' t-start now))
+                  :else                      (recur world' now ms
+                                                    (fps-from-ms ms)
+                                                    now-keys
+                                                    [rows cols]
+                                                    cal'
+                                                    drawn'
+                                                    (:pos look)
+                                                    size
+                                                    (php/+ poll-frame 1)
+                                                    [trows tcols]))))))))))
 
 ;; =====================================================================
 ;; § End screens (death / victory)
@@ -1550,12 +1546,12 @@
           outcome (game-loop entry max-rows max-cols)
           result  (boundary-result! outcome carry-stats options)]
       (cond
-        (= result :quit)
+        (:quit result)
         nil
 
         ;; Pause-menu Restart (#203): restart the whole run from L1 with a
         ;; fresh seed, same reset as a fresh end-screen restart.
-        (= result :restart)
+        (:restart result)
         (recur 1 max-lives 0 0 (start-run-stats 1) (or (:seed daily) (demo/restart-seed!)) 0 #{:pistol} nil nil (restart-show-map? init-settings) true init-settings nil)
 
         (and (map? result) (:next-level result) (= :quit (intermission-loop result)))
@@ -1682,11 +1678,11 @@
         (when (menu-redraw? frame dims [rows cols] nil nil)
           (render-milestones! cols rows earned))
         (php/usleep menu-frame-us)
-        (let [pressed (drain-keys)]
+        (let [action (milestone-action (drain-keys))]
           (cond
-            (or (interrupted?) (str/contains? pressed "q"))                              :quit
-            (or (start-pressed? pressed) (milestones-pressed? pressed) (= pressed "\e")) :back
-            :else                                                                        (recur [rows cols] (php/+ frame 1))))))))
+            (interrupted?) :quit
+            action         action
+            :else          (recur [rows cols] (php/+ frame 1))))))))
 
 (defn- show-start-menu!
   "Block on the start screen until the player acts. ENTER (or

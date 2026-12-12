@@ -7,7 +7,7 @@ Callers require the facade `phel-doom.io.render` (`src/io/render.phel`), not a s
 | Namespace | File | Responsibility |
 |-----------|------|----------------|
 | `...render.buffer` | `buffer.phel` | Hot-loop php-array macros (`buf-mk` / `buf-set` / `buf-get` / `buf-push`). |
-| `...render.palette` | `palette.phel` | Colour and glyph constants, shade tables, `nearest-256`, colorblind markers, floor themes. |
+| `...render.palette` | `palette.phel` | Colour and glyph constants, shade tables, `nearest-256`, colorblind markers, floor tints and wall patterns. |
 | `...render.frame-math` | `frame_math.phel` | Fog LUTs, gradients, half-block and quadrant cell caches, enemy projection, visibility tests. |
 | `...render.enemy-sprite` | `enemy_sprite.phel` | Sprite LOD, mip chains, sprite fog, per-cell sprite sampling. |
 | `...render.hud` | `hud.phel` | Minimap, F3 debug line, help, pause and settings menus. |
@@ -104,7 +104,11 @@ These tables are built at load. `fade-256-fog` interpolates each code toward the
 
 ## Textured walls
 
-Stone walls sample the baked Freedoom flat WALL70_2 (64x64, `wall_texture_data.phel`): `u = wallxs[col] * size` from the ray's hit fraction, `v = row-within-wall * size / wall-height`. The fog level picks a row of `tex-fade-table`, and `bg-cell-cache` / `halfblock` return a ready cell. Texturing measured about +2% over flat shading at landing.
+Each frame reads the world's `:theme` once. Loading a save or changing levels switches the wall pattern even when the terminal size stays the same. Steel has vented panels, moss has irregular joints, clay has staggered bricks, rust has streaks below metal seams and hell has bright cracks in dark rock.
+
+At startup, `pattern-mips` expands each 16x16 design in `palette/wall-patterns` into a 64x64 grayscale texture with fine grain. The `:base` theme, missing themes and unknown themes all use the original Freedoom stone (WALL70_2 in `wall_texture_data.phel`). The textured floor always samples a softened copy of that stone. Its gradient keeps the level tint.
+
+The ray's hit fraction gives `u = wallxs[col] * size`. Height gives `v = row-within-wall * size / wall-height`. The fog level picks a row of `tex-fade-table`, and `bg-cell-cache` / `halfblock` return a ready cell.
 
 `compute-wall-shades` stores per column the texel array (`tex-px`), its size (`tex-sz`), `tex-u`, `tex-level` and wall height, so the per-cell loops are texture-agnostic. `tex-level = -1` marks an untextured column: the boss door while the boss lives, and blood-band columns, which keep a flat shade so the red wash stays clean. `PHEL_DOOM_FLAT_WALLS=1` forces flat stone and the striped flat door.
 
@@ -120,7 +124,7 @@ A secret wall shifts `u` by half the sampled texture size, so its pattern runs o
 
 ### Texture filter: distance mips for walls (issue #462)
 
-Opt-in `Texture filter` setting (`:texmip`; `PHEL_DOOM_TEXMIP=1` forces it), covering walls and, since #494, the floor. A far wall projects a few rows out of 64 texels and point-samples a different texel each frame: shimmer. With the filter on, a column samples a box-filtered level from `wall-tex-mips` (64/32/16/8, built with the sprite path's `half-mip`), dropping a level at 3x, 6x and 24x oversampling. Doors stay at 64.
+The optional `Texture filter` setting (`:texmip`, forced by `PHEL_DOOM_TEXMIP=1`) reduces shimmer on distant walls and floors. `texture-mips` uses the sprite renderer's `half-mip` to build 32, 16 and 8 pixel versions of every 64x64 pattern. With filtering on, each column drops a size at 3x, 6x and 24x oversampling. Doors stay at 64.
 
 The floor filters per row because distance is constant across a row. `floor-mip-size` uses the row's `dperp` to pick from `floor-tex-mips`; the seam sampler, `floor-code-at`, uses the same level. Near rows magnify the texture, so filtering applies only in the band below the horizon.
 
@@ -143,7 +147,7 @@ Bottom: \e[48;5;<floor-at-row>;38;5;<wall>m▀    (floor BG, wall FG)
 
 The ground is cast per cell. A floor cell `p` rows below the horizon sits at perpendicular distance `floor-cast-k / p` (`build-floor-dperp`), with `floor-cast-k = proj-dist * 0.5 / char-aspect` (eye at z = 0.5). The world point is `player + dperp * (floordxs[col], floordys[col])`, a basis from the cast, so there is no per-cell trig.
 
-The floor samples `floor-tex-px`, the wall texture with contrast halved toward mid-grey (`floor-tex-soften` 0.5), because full-contrast cracks at grazing angles read as black speckle. It sits `floor-darken` (4) fog steps below a wall at the same distance, so the ground reads shadowed. Blood columns keep the red gradient. `PHEL_DOOM_FLAT_FLOOR=1` restores the flat floor. Cost measured about +12% (local, no JIT).
+The floor samples `floor-tex-px`, the base stone with contrast halved toward mid-grey (`floor-tex-soften` 0.5), because full-contrast cracks at grazing angles read as black speckle. It sits `floor-darken` (4) fog steps below a wall at the same distance, so the ground reads shadowed. Blood columns keep the red gradient. `PHEL_DOOM_FLAT_FLOOR=1` restores the flat floor. Cost measured about +12% (local, no JIT).
 
 ## Optional render modes
 

@@ -2,15 +2,16 @@
   (:require phel.test :refer [deftest is])
   (:require phel.string :as str)
   (:require phel-doom.core.level :refer [build-world config-for])
-  (:require phel-doom.core.map :refer [parse-layout cell-switch-off cell-switch-on cell-door-boss])
+  (:require phel-doom.core.map :refer [parse-layout cell-floor cell-wall cell-secret cell-door cell-switch-off cell-switch-on cell-door-boss])
   (:require phel-doom.core.engine :refer [mark-visible-cells])
   (:require phel-doom.core.state :refer [rebuild-pgrid new-world new-player])
   (:require phel-doom.core.rng :as rng)
+  (:require phel-doom.io.savegame :refer [world->savestring savestring->world])
   (:require phel-doom-tests.io.render-fixtures :refer [world stats scene])
-  (:require phel-doom.io.render.frame-math :refer [halfblock build-sky-halfblock])
+  (:require phel-doom.io.render.frame-math :refer [halfblock build-sky-halfblock scene-rows])
   (:require phel-doom.io.render.palette :refer [shade-code-table boss-door-marker])
   (:require phel-doom.io.render.hud :refer [minimap-rows minimap-door-pulse])
-  (:require phel-doom.io.render.main :refer [frame->string floor-tex-px render!]))
+  (:require phel-doom.io.render.main :refer [frame->string floor-tex-px wall-mip-size render!]))
 
 ;; ---------------------------------------------------------------------
 ;; Gradient memo (frame-gradients) transparency. The sky/floor gradient
@@ -81,17 +82,65 @@
     (is (str/contains? (capture-render (assoc aim :xterm-mouse? true)) "\e[>3p"))
     (is (not (str/contains? (capture-render (assoc aim :xterm-mouse? false)) "\e[>3p")))))
 
-(deftest test-theme-tints-the-floor-gradient
-  ;; #417: a level's :theme resolves to a floor gradient base code that is
-  ;; threaded into the memoized bundle. The base-grey level-1 `world`
-  ;; renders one way; forcing a :hell theme retints the floor, so the bytes
-  ;; differ - proof the theme is actually plumbed through render. And the
-  ;; :base theme reproduces the neutral default byte-for-byte.
-  (let [base (frame->string world stats 120 30)
-        hell (frame->string (assoc world :theme :hell) stats 120 30)]
-    (is (not= base hell) "a themed level retints the floor gradient")
-    (is (= base (frame->string (assoc world :theme :base) stats 120 30))
-        ":base theme is byte-identical to the neutral default")))
+(defn- wall-view [cell y]
+  (let [border (vec (repeat 19 cell-wall))
+        aisle  (assoc (vec (repeat 19 cell-floor)) 0 cell-wall 18 cell-wall)
+        grid   (assoc (vec (repeat 11 aisle)) 0 (vec (repeat 19 cell)) 10 border)]
+    ;; Avoid texel boundaries when the half-tile test moves the camera sideways.
+    (assoc (new-world grid (new-player 9.537 y (php/* -0.5 php/M_PI))) :hide-weapon? true)))
+
+(defn- wall-strip [room opts]
+  ;; Only the middle rows of the scene, clear of the floor tint and overlays.
+  (let [rows (php/explode "\n" (frame->string room opts 80 24))]
+    (php/. (php/aget rows 10) (php/aget rows 11))))
+
+(deftest test-themes-change-wall-patterns-at-near-and-far-distances
+  (foreach [y [2.5 5.5 8.5]]
+    (let [room (wall-view cell-wall y)]
+      (foreach [[px2? filter?] [[false false] [false true] [true false] [true true]]]
+        (let [opts   (assoc stats :px2? px2? :texmip? filter?)
+              sample (fn [t] (wall-strip (assoc room :theme t) opts))
+              strips (mapv sample [:base :steel :moss :clay :rust :hell])]
+          (is (= 6 (count (set strips))) (str "y " y " doubled " px2? " filtered " filter?))
+          (is (= (get strips 1) (sample :steel)) "switching back restores the same surface"))))))
+
+(deftest test-wall-theme-after-loading-at-the-same-size
+  (let [room   (wall-view cell-wall 5.5)
+        steel  (assoc room :theme :steel)
+        saved  (world->savestring steel)
+        before (wall-strip steel stats)]
+    (is (not= before (wall-strip (assoc room :theme :moss) stats)))
+    (is (= before (wall-strip (savestring->world saved) stats)))
+    (is (= (frame->string room stats 120 30)
+           (frame->string (assoc room :theme :base) stats 120 30)
+           (frame->string (assoc room :theme :unknown) stats 120 30)))))
+
+(deftest test-wall-theme-leaves-doors-switches-and-floor-texture-alone
+  (foreach [cell [cell-door cell-door-boss cell-switch-off cell-switch-on]]
+    (let [room (wall-view cell 5.5)]
+      (is (= (wall-strip room stats)
+             (wall-strip (assoc room :theme :steel) stats)
+             (wall-strip (assoc room :theme :moss) stats)))))
+  (let [room  (wall-view cell-door 5.5)
+        frame (fn [theme] (frame->string (assoc room :theme theme) stats 120 30))]
+    (is (= (php/aget (php/explode "\n" (frame :base)) 25)
+           (php/aget (php/explode "\n" (frame :hell)) 25)) "the textured floor still uses stone")))
+
+(defn- single-row-strip [room opts]
+  ;; One scene row and one HUD row force the smallest mip before distance fog hides the pattern.
+  (php/aget (php/explode "\n" (frame->string room opts 80 2)) 0))
+
+(deftest test-filtered-secret-walls-stay-out-of-phase
+  (is (= 8 (wall-mip-size true (* 2 (scene-rows 2 stats)))))
+  (foreach [[y crop] [[2.5 wall-strip] [5.5 wall-strip] [8.5 wall-strip] [2.5 single-row-strip]]]
+    (let [plain   (wall-view cell-wall y)
+          shifted (update-in plain [:player :x] + 0.5)
+          secret  (wall-view cell-secret y)
+          opts    (assoc stats :texmip? true)]
+      (foreach [theme [:steel :moss :clay :rust :hell]]
+        (let [strip (fn [room] (crop (assoc room :theme theme) opts))]
+          (is (not= (strip plain) (strip secret)) (str theme " at " y))
+          (is (= (strip shifted) (strip secret)) "a secret shifts the pattern by half a tile"))))))
 
 (deftest test-room-light-off-is-byte-identical-to-default
   ;; #418: the golden stats carry no :light, so lighting is off. An
@@ -229,7 +278,7 @@
   (let [w10    (mark-visible-cells (build-world 10 5 0 :normal #{:pistol}))
         s10    (assoc stats :level 10)
         firing (php/md5 (frame->string w10 (assoc s10 :fire-anim 0.1) 120 30))]
-    (is (= "f3fb81cb78fb0689913276b7803a199f" firing)
+    (is (= "9169d08b726cc7a8a968da8987734af0" firing)
         "level-10 firing brightens to this exact clamped frame")
     (is (not= firing (php/md5 (frame->string w10 s10 120 30)))
         "firing genuinely brightens the walls vs the resting frame")))
@@ -261,12 +310,12 @@
   ;; looks down (floor pulled up into view), 0.0 is level gaze.
   [[1  0.8  false "0b8e832a813fb9e56f314ffa9168d281"]
    [1  -0.8 false "baec95af6920d43d292b2d03c3824fc6"]
-   [3  0.0  false "65bf566a1f53302ee2ab8a776bb92e2c"]
-   [7  0.0  false "16a4ee91cfb935923050665de2436d67"]
-   [10 0.0  false "83ea7690c033a7c6d45865c5a4c74bb6"]
-   [3  0.0  true  "18463595c6e59ef392de0875d499b872"]
-   [10 0.8  true  "a6f822edbf38fd42fb1a14b6416302c3"]
-   [3  -0.8 true  "427775c1b5d8243a4804790afea13bcc"]])
+   [3  0.0  false "77749b5f9dc15db8a1060b494f3b2c69"]
+   [7  0.0  false "694587ca90e9cbeaf6577ad85dce2222"]
+   [10 0.0  false "439fd841a46459b031e88bb985e49aa1"]
+   [3  0.0  true  "b8fda501ceb252a6712ce5fef01b06c0"]
+   [10 0.8  true  "3c4a7e5692219ebc6db2fd1de7cae17c"]
+   [3  -0.8 true  "346e88ca5b5794f4cb59ff50c20473da"]])
 
 (deftest test-frame-bytes-pinned-across-geometry
   (doseq [[level pitch px2? expected] golden-geometry-cases]

@@ -1,7 +1,8 @@
 (ns phel-doom-tests.io.scores-test
+  (:require phel-doom.core.rng :as rng)
   (:require phel.test :refer [deftest is])
   (:require phel-doom.io.scores :refer [merge-run empty-scores load-scores
-                                        update-scores! update-level-time! scores-write-failed?]))
+                                        update-scores! update-level-time! scores-write-failed? utc-date daily-best update-daily!]))
 
 ;; The merge tests are pure. The persistence tests run against an
 ;; isolated temp $HOME so they never touch the user's real
@@ -226,3 +227,96 @@
      (update-level-time! :normal 1 0)
      (is (= {:level 1 :elapsed-ms 1 :previous-ms 0} (update-level-time! :normal 1 1)))
      (is (= 0 (get-in (load-scores) [:level-times :normal 1]))))))
+
+(deftest test-daily-best-records-the-first-attempt
+  (with-temp-home
+   (fn []
+     (let [daily {:date "2026-12-12" :version "0.21.0" :seed 55}]
+       (is (nil? (daily-best daily)))
+       (is (= {:level 4 :victory-ms nil} (update-daily! daily 4 nil)))
+       (is (= {:level 4 :victory-ms nil} (daily-best daily)))))))
+
+(deftest test-daily-utc-date-is-independent-of-local-time-zone
+  (let [prior (php/date_default_timezone_get)]
+    (try
+      (foreach [zone ["Pacific/Honolulu" "Pacific/Auckland"]]
+        (php/date_default_timezone_set zone)
+        (is (= "2026-12-11" (utc-date 1797033599)))
+        (is (= "2026-12-12" (utc-date 1797033600))))
+      (finally (php/date_default_timezone_set prior)))))
+
+(deftest test-daily-best-prefers-depth-and-faster-victories
+  (with-temp-home
+   (fn []
+     (let [daily {:date "2026-12-12" :version "0.21.0" :seed 55}]
+       (update-daily! daily 4 nil)
+       (is (= {:level 4 :victory-ms nil} (update-daily! daily 3 nil)))
+       (is (= {:level 10 :victory-ms 2000} (update-daily! daily 10 2000)))
+       (is (= {:level 10 :victory-ms 2000} (update-daily! daily 10 2500)))
+       (is (= {:level 10 :victory-ms 1000} (update-daily! daily 10 1000)))
+       (is (= {:level 10 :victory-ms 1000} (update-daily! daily 10 nil)))
+       (is (= {:level 10 :victory-ms 1000} (daily-best daily)))))))
+
+(deftest test-daily-best-is-isolated-by-date-and-version
+  (with-temp-home
+   (fn []
+     (let [daily        {:date "2026-12-12" :version "0.21.0" :seed 55}
+           tomorrow     (assoc daily :date "2026-12-13")
+           next-version (assoc daily :version "0.22.0")]
+       (update-daily! daily 5 nil)
+       (is (nil? (daily-best tomorrow)))
+       (is (nil? (daily-best next-version)))
+       (update-daily! tomorrow 7 nil)
+       (update-daily! next-version 6 nil)
+       (is (= {:level 5 :victory-ms nil} (daily-best daily)))
+       (is (= {:level 7 :victory-ms nil} (daily-best tomorrow)))
+       (is (= {:level 6 :victory-ms nil} (daily-best next-version)))))))
+
+(deftest test-daily-and-campaign-records-survive-each-other
+  (with-temp-home
+   (fn []
+     (let [daily {:date "2026-12-12" :version "0.21.0" :seed 55}]
+       (update-scores! :hard 30 10 300 true)
+       (update-level-time! :hard 3 400)
+       (update-daily! daily 8 nil)
+       (update-level-time! :hard 4 200)
+       (update-scores! :hard 20 9 400 false)
+       (is (= {:level 8 :victory-ms nil} (daily-best daily)))
+       (is (= 300 (get-in (load-scores) [:campaigns :hard :fastest-victory-s])))
+       (is (= 400 (get-in (load-scores) [:level-times :hard 3])))
+       (is (= 200 (get-in (load-scores) [:level-times :hard 4])))))))
+
+(deftest test-nil-daily-does-not-create-a-file
+  (with-temp-home
+   (fn []
+     (is (nil? (daily-best nil)))
+     (is (nil? (update-daily! nil 5 nil)))
+     (is (not (php/file_exists (scores-file)))))))
+
+(deftest test-daily-record-keeps-legacy-score-file
+  (with-temp-home
+   (fn []
+     (php/file_put_contents (scores-file)
+                            "{\"best-kills\":42,\"best-level\":10,\"fastest-victory-s\":180}")
+     (let [daily {:date "2026-12-12" :version "0.21.0" :seed 55}]
+       (update-daily! daily 4 nil)
+       (is (= {:level 4 :victory-ms nil} (daily-best daily)))
+       (is (= 180 (get-in (load-scores) [:legacy :fastest-victory-s])))))))
+
+(deftest test-zero-millisecond-daily-victory-is-a-record
+  (with-temp-home
+   (fn []
+     (let [daily {:date "2026-12-12" :version "0.21.0" :seed 55}]
+       (update-daily! daily 10 0)
+       (is (= {:level 10 :victory-ms 0} (update-daily! daily 10 10)))
+       (is (= {:level 10 :victory-ms 0} (daily-best daily)))))))
+
+(deftest test-finishing-after-midnight-keeps-the-original-challenge
+  (with-temp-home
+   (fn []
+     (let [started  (rng/daily-challenge (utc-date 1797033599) "0.21.0")
+           next-day (rng/daily-challenge (utc-date 1797033600) "0.21.0")]
+       (is (not= (:seed started) (:seed next-day)))
+       (update-daily! started 10 4532)
+       (is (= 4532 (:victory-ms (daily-best started))))
+       (is (nil? (daily-best next-day)))))))

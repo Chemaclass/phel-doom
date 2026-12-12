@@ -29,6 +29,12 @@ A missing or malformed file starts with no records. Games sharing the score file
 
 Each eligible door crossing compares the active level clock with the previous best before saving. `level-times` stores integer milliseconds by difficulty and completed level. Zero is a valid time. Missing entries mean there is no previous clear. The comparison uses the same eligibility rules as campaign records and remains visible on the final victory screen.
 
+## Daily records
+
+`daily-results` stores a local best for each game version and UTC date. The record keeps the deepest level reached. A victory beats an incomplete attempt at level 10. Between victories the smaller `victory-ms` wins, using the sum of active level times. A daily never updates campaign records or level times.
+
+The challenge needs no network. The seed is one plus the value of the first seven hexadecimal digits of SHA-256 over `YYYY-MM-DD|version`. For example, `2026-12-12|0.21.0` gives `47203525`.
+
 ## Run summary + grade (end screen)
 
 The death and victory screens show a run summary that is not saved. `merge-run-stats` sums the counters across levels.

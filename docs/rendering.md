@@ -70,7 +70,7 @@ The Linux virtual console (`TERM=linux`, Ctrl+Alt+F3 with no X11 or Wayland) has
 
 `load-settings` reads `$TERM` too. On `linux`, a player with no saved choice gets `Sub-pixel` **off** (`io/input.linux-console?` feeds the same `seams?` argument of `resolve-subpixel`, same precedence as Terminal.app) and `HUD glyphs` **ascii**, since console fonts lack the keycard, half-heart and info symbols. With that default, walls use a solid colour for each orientation, including their top and bottom edges. A dotted top edge marks a secret wall. A black sky and green floor replace gradients and textures. Sprites and the viewmodel still use half blocks. Turning Sub-pixel on restores the textured scene.
 
-The title shows keyboard controls even at 80x24, where the full Linux console notice does not fit. The Controls page and level 1 hint also use the keyboard bindings when the player turns the mouse off in Settings.
+The title shows mouse controls when [gpm](input.md) is connected. Otherwise it shows keyboard controls even at 80x24, where the full Linux console notice does not fit. Neither mode sends xterm pointer commands on the Linux console. The Controls page and level 1 hint also use the keyboard bindings when the player turns the mouse off in Settings.
 
 ## Per-column shade composition
 

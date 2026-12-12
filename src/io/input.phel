@@ -115,8 +115,7 @@
   "True when `term` (a $TERM value) is the Linux virtual console (#545):
    Ctrl+Alt+F3 with no X11 / Wayland. Its palette has 16 colours, folded
    differently for foreground and background, so the ▀ sub-pixel scene
-   shreds there; it has no xterm mouse reporting (gpm only drives the
-   console's own selection) and a font of a few hundred glyphs. Pure; pair
+   shreds there; it has no xterm mouse reporting and a font of a few hundred glyphs. Pure; pair
    with `terminal-type`."
   [term]
   (= term "linux"))
@@ -133,14 +132,68 @@
   []
   (linux-console? (terminal-type)))
 
-(defn mouse-usable?
-  "Pure: does mouselook run for this session? The Mouse setting
-   (`mouse?`) AND a terminal that can report pointer motion. The Linux
-   console (`term`, a $TERM value) cannot (#545), so there the game sends
-   no mouse escapes and ignores pointer input, while the saved setting
-   stays as the player left it for their graphical terminals."
-  [mouse? term]
-  (if (linux-console? term) false (boolean mouse?)))
+(defn gpm-console-number [path]
+  (when (and (php/is_string path) (= 1 (php/preg_match "#^/dev/tty[1-9][0-9]?$#D" path)))
+    (php/intval (php/substr path 8))))
+
+(defn- gpm-report [bytes offset vc]
+  (let [event  (php/unpack "Cbuttons/x/Svc/x4/sx/sy/itype" bytes offset)
+        kind   (bit-and 15 (php/aget event "type"))
+        left?  (not= 0 (bit-and 4 (php/aget event "buttons")))
+        button (cond
+                 (= kind 1)                             35
+                 (= kind 2)                             (if left? 32 35)
+                 (and left? (or (= kind 4) (= kind 8))) 0)]
+    (if (and (some? button) (= vc (php/aget event "vc")))
+      (str "\e[<" button ";" (max 1 (php/aget event "x")) ";" (max 1 (php/aget event "y"))
+           (if (= kind 8) "m" "M"))
+      "")))
+
+(defn gpm-reports [bytes vc]
+  ;; Linux Gpm_Event is 28 bytes including wheel deltas. A socket read can split one.
+  (loop [offset 0 reports ""]
+    (if (> (+ offset 28) (php/strlen bytes))
+      [reports (php/substr bytes offset)]
+      (recur (+ offset 28) (str reports (gpm-report bytes offset vc))))))
+
+(def- gpm (atom nil))
+
+(defn- connect-gpm! []
+  (when (and (php/function_exists "posix_ttyname") (php/file_exists "/dev/gpmctl"))
+    (when-let [vc (gpm-console-number (php/posix_ttyname php/STDIN))]
+      (php/set_error_handler (fn [& _] true) php/E_WARNING)
+      (try
+        (when-let [socket (php/stream_socket_client "unix:///dev/gpmctl")]
+          ;; Gpm_Connect subscribes to movement, drag, down and up on this VT only.
+          (if (and (php/stream_set_blocking socket false)
+                   (= 16 (php/fwrite socket (php/pack "S4i2" 15 0 0 65535 (php/getmypid) vc))))
+            {:socket socket :vc vc :pending ""}
+            (do (php/fclose socket) nil)))
+        (finally (php/restore_error_handler))))))
+
+(defn- close-gpm! []
+  (when (map? @gpm) (php/fclose (:socket @gpm)))
+  (reset! gpm nil))
+
+(defn sync-gpm! [enabled?]
+  (cond
+    (not enabled?) (when (some? @gpm) (close-gpm!))
+    (nil? @gpm)    (reset! gpm (or (connect-gpm!) :unavailable))))
+
+(defn- drain-gpm! []
+  (let [{:keys [socket vc pending]} @gpm
+        bytes                       (php/fread socket 3584)]
+    (cond
+      (or (false? bytes) (php/feof socket))
+      (do (close-gpm!) (reset! gpm :unavailable) "")
+      (= bytes "")                          ""
+      :else
+      (let [[reports rest] (gpm-reports (str pending bytes) vc)]
+        (reset! gpm (assoc @gpm :pending rest))
+        reports))))
+
+(defn mouse-usable? [mouse? term]
+  (and (boolean mouse?) (or (not (linux-console? term)) (map? @gpm))))
 
 (def linux-console-notice
   "Start-menu line for the Linux console (#545), in the slot
@@ -148,12 +201,9 @@
   "No mouse look on the Linux console; use keys.")
 
 (defn start-menu-notice
-  "Pure: the terminal caveat line for the start menu, or nil. The Linux
-   console (`term`, a $TERM value) has no mouselook at all, which trumps
-   the cosmetic-pointer caveat keyed on `term-program` ($TERM_PROGRAM)."
   [term-program term]
   (if (linux-console? term)
-    linux-console-notice
+    (when-not (map? @gpm) linux-console-notice)
     (pointer-limit-notice term-program)))
 
 (defn init-input!
@@ -357,6 +407,7 @@
   ;; stops emitting key / pointer reports, then swallow the trailing
   ;; release event for the quit key before cooked mode (echo on) would
   ;; print it to the shell.
+  (close-gpm!)
   (print (restore-prelude-for (on-linux-console?)))
   (php/flush)
   (drain-stdin! 120)
@@ -377,6 +428,10 @@
   "Drain all pending input bytes as a raw string (possibly empty). Lets
    a held key apply its motion multiple times per frame instead of being
    throttled by the loop's read-one-key cadence."
-  []
-  (let [s (php/fread php/STDIN drain-bytes)]
-    (if (= s false) "" s)))
+  [& [gameplay?]]
+  (let [s    (php/fread php/STDIN drain-bytes)
+        keys (if (= s false) "" s)]
+    (if (map? @gpm)
+      (let [reports (drain-gpm!)]
+        (if gameplay? (str keys reports) keys))
+      keys)))

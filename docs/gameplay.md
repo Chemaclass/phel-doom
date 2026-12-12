@@ -24,6 +24,7 @@ Controls, pickups, weapons and CLI flags. The README has a short overview; imple
 | `h` / `ESC` | Open or close help. The game pauses while you read. |
 | `→` / `←` in help | Show controls and the compass guide / return to run and player details |
 | `F3` | Debug overlay |
+| `C` on the title | Continue slot 1 as practice. Enter starts fresh. |
 | `F5` / `F9` | Quick-save / quick-load (slot 1) |
 | `q` | Opens the pause menu on Quit; press again to quit |
 

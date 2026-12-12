@@ -4,6 +4,12 @@
 
 Saves live at `$HOME/.phel-doom/saves/slot-<n>.json`. The directory is created on the first save. The API accepts slots 1-9 (`max-slots`); the keys use slot 1.
 
+## Continue from the title
+
+A valid slot 1 adds `C Continue` with its level, difficulty and local file date. `Enter` still starts fresh. Explicit `--level`, `--seed` and `--record` starts omit Continue. Playback skips the menu.
+
+The title reads the slot once on entry. Pressing `C` checks the slot again. If it disappeared or became unreadable, the menu stays open. Loading keeps the current preferences, resets held movement and counts as practice. The saved difficulty and campaign seed carry through the next door. Older saves without a campaign seed use a new seed for later levels.
+
 ## Flow
 
 `handle-save-load` runs in the game loop after the pure `tick-world` and shows a 1.2 s HUD cue: `SAVED`, `SAVE FAILED`, `LOADED` or `NO SAVE`.

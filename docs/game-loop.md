@@ -5,7 +5,7 @@
 ## Lifecycle layers
 
 1. **`run-play`**: reads CLI options and settings, arms signal handlers, enters raw mode, runs the start menu and the run. Teardown runs in a `finally` (see [input.md](input.md#teardown-and-signals)). Settings and scores write failures are reported after teardown, on the cooked terminal.
-2. **`show-start-menu!`**: polls until the player starts (`Enter` / `Space`), opens settings (`s`) or quits (`q`, Ctrl-C). Draws on entry and on resize. `--demo` replay skips it.
+2. **`show-start-menu!`**: polls until the player starts (`Enter` / `Space`), continues a valid quick-save (`C`), opens settings (`s`) or quits (`q`, Ctrl-C). Draws on entry and on resize. `--demo` replay skips it.
 3. **`run-levels`**: the level chain. Carries lives, kills, time, run stats, backpack, owned weapons, the active weapon with per-weapon ammo, the minimap and sound toggles, and live settings. Stamina does not carry: each level starts with a full pool.
 4. **`game-loop`**: one level. Returns a result kind (below).
 

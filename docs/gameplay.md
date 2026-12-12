@@ -6,6 +6,12 @@ Controls, pickups, weapons and CLI flags. The README has a short overview; imple
 
 Walk forward with `W`. At the end of the lane, turn left and walk through the arch into the yard. The exit is on the far wall. You can finish without stopping at the marked recess. Press `F` while facing it at close range to open the stash, even after the prompt disappears.
 
+## Play a local map
+
+Run `composer play -- --map=courtyard.map` from the project root or `php out/main.php play --map=courtyard.map` after building. You start facing east. Hold `W` to reach the exit in the sample. Press `R` on the results screen to play the same room again or `Q` to quit.
+
+Custom play skips the title screen. You can choose a difficulty. Quick save, quick load and campaign records are disabled. Leave out `--level`, `--seed`, `--daily`, `--endless`, `--record` and `--demo`. See [the map format](map.md#local-map-files) to make your own room.
+
 ## Endless survival
 
 Press `E` on the title screen or run `composer play -- --endless`. Start in the courtyard with a pistol and a chainsaw. The top line shows the wave and how many opponents remain. There is no exit. Each opponent stays down until the next wave.

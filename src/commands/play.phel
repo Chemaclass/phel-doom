@@ -1,4 +1,5 @@
 (ns phel-doom.commands.play
+  (:require phel-doom.io.map-file :as map-file)
   (:require phel.cli :as cli)
   (:require phel.string :as str)
   (:require phel-doom.core.state :refer [activate-relay advance-boss-phase advance-game-time ambient-cue note-encounter quiet-for? backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle escape-cue tick-escape shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
@@ -20,7 +21,7 @@
   (:require phel-doom.io.demo     :as demo)
   (:require phel-doom.demo.phases :as showcase)
   (:require phel-doom.core.rng    :as rng)
-  (:require phel-doom.core.level    :refer [advance-wave build-endless build-campaign-world config-for num-levels place-secret-reward supply-relays])
+  (:require phel-doom.core.level    :refer [advance-wave build-custom-world build-endless build-campaign-world config-for num-levels place-secret-reward supply-relays])
   (:require phel-doom.core.perf     :refer [target-frame-us cap-dims auto-pixel-scale auto-cal-frames])
   (:require phel-doom.core.version  :refer [version])
   (:require phel-doom.core.format   :refer [accuracy-pct run-grade])
@@ -28,7 +29,7 @@
   (:require phel-doom.io.render   :refer [render! clear-screen
                                           read-perf-snapshot scene-rows
                                           render-start-menu render-awards! render-milestones! render-settings!
-                                          render-endless-screen render-death-screen render-victory-screen
+                                          render-custom-screen render-endless-screen render-death-screen render-victory-screen
                                           render-intermission-screen])
   (:require phel-doom.io.input    :refer [init-input! restore! sync-gpm! drain-keys rearm-mouse! terminal-program terminal-type linux-console? start-menu-notice mouse-usable? install-signal-handlers! install-resize-handler! resized? resize-armed? interrupted?]))
 
@@ -714,6 +715,7 @@
      :fx          (:fx world)
      :paused      (:paused world)
      :level       (:level world)
+     :custom?     (:custom? world)
      :level-name  (:level-name world)
      :hurt-side   (:hurt-side world)
      :hurt-dir    (:hurt-dir world)
@@ -940,7 +942,7 @@
   "When the player steps on a door: either victory (final level) or
    the next-level result."
   [^map world ^float t-start ^float now]
-  (assoc (if (php/>= (:level world) num-levels)
+  (assoc (if (or (:custom? world) (php/>= (:level world) num-levels))
            (result-end :victory world t-start now)
            (result-next-level world t-start now))
          :cleared-level (:level world)))
@@ -1037,7 +1039,7 @@
    cue. File IO lives here in the loop, never in the pure tick."
   [^map world ^map edges]
   (cond
-    (:endless world) world
+    (or (:custom? world) (:endless world)) world
     (:save edges)
     (let [ok (save-game! (dissoc world :quick-loaded?) quick-save-slot)]
       (assoc world :save-flash-secs save-flash-seconds
@@ -1046,7 +1048,7 @@
     (let [loaded (load-game quick-save-slot)]
       (assoc (adopt-loaded-world world loaded)
              :save-flash-secs save-flash-seconds :save-flash-msg (if loaded "LOADED" "NO SAVE")))
-    :else            world))
+    :else                                  world))
 
 (defn- next-cal
   "Advance the auto pixel-scale calibration. `cal` is
@@ -1836,13 +1838,13 @@
             (when (and value (not= "" value)) (str "--" (name key)))))
         [:seed :level :difficulty :god :armory :full-map :record :demo]))
 
-(defn- run-endless [initial-settings difficulty seed god? armory? full-map? max-rows max-cols]
+(defn- run-standalone [custom initial-settings difficulty seed god? armory? full-map? max-rows max-cols]
   (demo/reset-off!)
   (music/start-music!)
   (loop [attempt seed settings initial-settings]
     (rng/seed! attempt)
     (clear-screen)
-    (let [base   (build-endless difficulty)
+    (let [base   (if custom (build-custom-world custom difficulty) (build-endless difficulty))
           world  (assoc base :settings settings :settings-cursor 0 :sound-on true
                         :show-map (restart-show-map? settings)
                         :god? god? :armory? armory? :full-map? full-map?
@@ -1850,14 +1852,18 @@
           result (game-loop world max-rows max-cols)
           action (cond
                    (:restart result) :restart
-                   (:quit result)    :title
+                   (:quit result)    (if custom :quit :title)
+                   custom
+                   (do (clear-screen)
+                       (end-loop (fn [cols rows]
+                                   (render-custom-screen cols rows (:victory result) (:kills result) (:survived-s result)))))
                    :else
                    (let [completed (:completed-waves result)
                          best      (record-endless! difficulty completed (or god? armory? full-map?))]
                      (clear-screen)
                      (end-loop (fn [cols rows] (render-endless-screen cols rows completed (or best 0) difficulty)) true)))]
-      (if (= action :restart)
-        (recur (rng/fresh-seed) (load-settings))
+      (if (or (= action :restart) (= action :restart-same))
+        (recur (if custom seed (rng/fresh-seed)) (load-settings))
         (do (music/stop-music!) (clear-screen) action)))))
 
 (defn- run-play [ctx]
@@ -1886,10 +1892,16 @@
         replay?     (and demo-path (not (= demo-path "")))
         daily?      (cli/opt ctx "daily")
         endless?    (cli/opt ctx "endless")
+        map-path    (cli/opt ctx "map")
+        custom      (when (some? map-path)
+                      (if (or daily? endless? (some? seed-raw) replay? record? start-level
+                              (.hasParameterOption (:input ctx) (phel->php ["--level" "-l" "--demo" "--record"])))
+                        {:error "--map cannot be combined with --daily, --endless, --level, --seed, --demo or --record."}
+                        (map-file/read-map map-path)))
         conflict    (daily-conflict {:seed seed-raw :level lv-raw :difficulty diff-raw
                                      :god (cli/opt ctx "god") :armory (cli/opt ctx "armory")
                                      :full-map (cli/opt ctx "full-map") :record record-path :demo demo-path})
-        replay      (when (and replay? (not daily?)) (demo/read-demo demo-path))
+        replay      (when (and replay? (not daily?) (nil? custom)) (demo/read-demo demo-path))
         lv          (or (:level replay) (php/max 1 (php/min num-levels (or start-level 1))))
         god?        (if replay (:god? replay) (cli/opt ctx "god"))
         armory?     (if replay (:armory? replay) (cli/opt ctx "armory"))
@@ -1900,6 +1912,9 @@
         ;; honour them before the first frame.
         settings0   (load-settings)]
     (cond
+      (:error custom)
+      (do (cli/error ctx (:error custom)) 1)
+
       (and endless? (or daily? replay? record? start-level))
       (do (cli/error ctx "--endless cannot be combined with --daily, --demo, --record or --level.") 1)
 
@@ -1942,14 +1957,15 @@
                 ;; goes through the start menu, which may edit + persist them.
                 (let [menu (loop [direct? endless? initial settings0]
                              (let [selection (cond
+                                               custom  {:settings initial :custom custom}
                                                replay  {:settings initial}
                                                direct? {:settings initial :endless true}
                                                :else   (show-start-menu! initial (not (or daily? start-level seed record?))
                                                                          (when-not conflict {:selected? daily?}) record?))]
-                               (if (:endless selection)
+                               (if (or (:custom selection) (:endless selection))
                                  (let [settings (:settings selection)
-                                       action   (run-endless settings (resolve-difficulty diff-raw settings) init-seed
-                                                             god? armory? full-map? max-rows max-cols)]
+                                       action   (run-standalone (:custom selection) settings (resolve-difficulty diff-raw settings) init-seed
+                                                                god? armory? full-map? max-rows max-cols)]
                                    (if (or (= action :quit) (interrupted?)) :quit (recur false (load-settings))))
                                  selection)))]
                   (if (= menu :quit)
@@ -2041,7 +2057,10 @@
    :doc  "Start the DOOM showcase. WASD / arrow keys move + turn,
           space fires, M toggles the minimap, N toggles sound,
           P pauses, Q quits. Walk into a door to advance levels."
-   :opts [{:name "endless"
+   :opts [{:name "map"
+           :mode :required
+           :doc "Play one local ASCII map, e.g. --map=courtyard.map."}
+          {:name "endless"
            :mode :none
            :doc "Survive increasingly large waves in a closed arena."}
           {:name "daily"

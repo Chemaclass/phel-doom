@@ -2,7 +2,7 @@
   (:require phel.test :refer [deftest is])
   (:require phel.string :as str)
   (:require phel-doom.io.sound :refer [play-sfx! set-sfx-scalar! audio-player state
-                                       sfx-command sidecar-command sidecar stop-sfx! ambient-wave dispatch-sfx!])
+                                       sfx-command sidecar-command sidecar stop-sfx! ambient-wave ensure-ambient-file! dispatch-sfx!])
   (:require phel-doom.io.sound-data :refer [freedoom-sfx]))
 
 ;; play-sfx! returns nil under PHEL_DOOM_SILENT=1 — that's the
@@ -140,6 +140,7 @@
       (dispatch-sfx! :hum 0.18 "afplay" file player bell)
       (is (= [["afplay" file 0.18]] @events))
       (reset! events [])
+      (swap! state dissoc :ambient-last)
       (dispatch-sfx! :drip 0.0 "afplay" file player bell)
       (dispatch-sfx! :hum 0.18 nil file player bell)
       (dispatch-sfx! :drip 0.18 "afplay" (str file "-absent") player bell)
@@ -188,8 +189,18 @@
           (recur (inc n))))
       (let [pid (php/intval (php/file_get_contents pid-file))]
         (is (> pid 0))
-        (php/fclose in)
-        (php/proc_close proc)
+        (let [start (php/microtime true)]
+          (php/fclose in)
+          (php/proc_close proc)
+          (is (< (- (php/microtime true) start) 5.0)))
         (php/usleep 100000)
         (is (= "" (php/exec (str "kill -0 " pid " 2>/dev/null && echo alive")))))
       (finally (php/unlink pid-file)))))
+
+(deftest test-room-samples-are-session-local
+  (let [path (ensure-ambient-file! :hum)]
+    (try
+      (is (= (ambient-wave :hum) (php/file_get_contents path)))
+      (is (= path (ensure-ambient-file! :hum)))
+      (finally (stop-sfx!)))
+    (is (not (php/file_exists path)))))

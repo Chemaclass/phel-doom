@@ -94,14 +94,21 @@
            (php/pack "VvvVVvv" 16 1 1 rate rate 1 8)
            "data" (php/pack "V" size) samples))))
 
-(defn- ensure-ambient-file! [event]
+(defn write-wav! [prefix wav]
+  (php/set_error_handler (fn [& _] true) php/E_WARNING)
+  (try
+    (when-let [path (php/tempnam (php/sys_get_temp_dir) prefix)]
+      (if (php/=== (php/strlen wav) (php/file_put_contents path wav))
+        path
+        (do (php/unlink path) nil)))
+    (finally (php/restore_error_handler))))
+
+(defn ensure-ambient-file! [event]
   (when (contains? #{:hum :drip} event)
     (or (get @sfx-files event)
-        (let [wav  (ambient-wave event)
-              path (str (php/sys_get_temp_dir) "/phel-doom-ambient-" (name event) ".wav")]
-          (when (or (php/is_file path) (php/=== (php/strlen wav) (php/file_put_contents path wav)))
-            (swap! sfx-files assoc event path)
-            path)))))
+        (when-let [path (write-wav! "phel-doom-ambient-" (ambient-wave event))]
+          (swap! sfx-files assoc event path)
+          path))))
 
 (defn- ensure-sfx-file!
   "If `event` has a baked Freedoom sound, decode it to a temp WAV (once)
@@ -254,38 +261,26 @@
   (let [{:keys [proc in]} @sidecar]
     (when in (php/fclose in))
     (when proc (php/proc_close proc))
+    (foreach [event [:hum :drip]]
+      (when-let [path (get @sfx-files event)]
+        (when (php/is_file path) (php/unlink path))
+        (swap! sfx-files dissoc event)))
+    (swap! state dissoc :ambient-last)
     (reset! sidecar {:proc nil :in nil :failed false})
     nil))
 
-(defn- play-file-async!
-  "Hand one sound to the sidecar. Falls back to a direct backgrounded
-   exec only when no sidecar could be started.
-
-   The direct exec is what this used to do for EVERY event: a fork+exec
-   of `sh` on the game thread, measured ~4.4ms locally. The chaingun
-   fires 20 times a second inside an 8.3ms budget, so a kill frame could
-   layer report + kill + wound and blow the frame - and none of it shows
-   in F3's cast/render split, which is why it read as mystery jitter."
-  ([player path]                (play-file-async! player path 1.0))
-  ([bin audio-path ^float vol] (play-file-async! bin audio-path vol true))
-  ([bin audio-path ^float vol fallback?] (let [cmd (sfx-command bin audio-path vol)
-                                               in  (ensure-sidecar!)]
-                                           (if in
-                                             (let [line    (str cmd "\n")
-                                                   written (php/fwrite in line)]
-                                     ;; A non-blocking pipe can take only PART
-                                     ;; of the line, and the next event would
-                                     ;; then be appended to the fragment - one
-                                     ;; spliced, nonsensical command rather
-                                     ;; than one lost sound. Terminate the torn
-                                     ;; line so the fragment fails on its own
-                                     ;; and the next event starts clean.
-                                               (when (and (not (php/=== written false))
-                                                          (php/> written 0)
-                                                          (php/< written (php/strlen line)))
-                                                 (php/fwrite in "\n")))
-                                             (when fallback? (php/exec cmd)))
-                                           (boolean (or in fallback?)))))
+(defn- play-file-async! [bin audio-path volume fallback?]
+  (let [cmd (sfx-command bin audio-path volume)]
+    (if-let [in (ensure-sidecar!)]
+      (let [line    (str cmd "\n")
+            written (php/fwrite in line)]
+        ;; Terminate a partial line so the next command starts cleanly.
+        (when (and (not (php/=== written false)) (php/> written 0) (php/< written (php/strlen line)))
+          (php/fwrite in "\n"))
+        (php/=== written (php/strlen line)))
+      (when fallback?
+        (php/exec cmd)
+        true))))
 
 (defn- bell! []
   (print "\a")

@@ -27,7 +27,7 @@ On death, compare completed waves with your best on this difficulty. Press `R` t
 | `e` | About-face (180 degrees) |
 | `space` | Fire (hold to auto-fire) |
 | `r` | Reload |
-| `f` | Use: open the secret wall or flip the switch directly ahead |
+| `f` | Use: open a secret wall, flip a switch or read a marker directly ahead |
 | `1`-`7` | Select weapon |
 | `[` / `]` / wheel | Previous / next owned weapon |
 | `m` | Minimap (off by default) |
@@ -49,6 +49,10 @@ The compass puts brackets around the direction you face. For example, `[E]` mean
 On levels 4, 5 and 7, picking up the key changes `KEY` to `EXIT`. On level 10, follow `BOSS` until the boss falls, then follow `EXIT`.
 
 Mouselook works alongside the keyboard controls. See the **Mouse** and **Sensitivity** settings in [settings.md](settings.md#fields) and [input.md](input.md#mouse-look-issue-246). Pitch drives aim: a shot must land on the drawn sprite, and the crosshair turns red while one would connect ([combat.md](combat.md#vertical-aim-gate-look-updown)). Terminal quirks (kitty, tmux): [input.md](input.md).
+
+## Level 4 fortress clues
+
+Look for the `S` sign at the fork and the `T` terminal in the west wing. Face either marker from nearby and press `F` to read it. Reading is optional and you can return to either marker.
 
 ## Level 5 supply alcove
 

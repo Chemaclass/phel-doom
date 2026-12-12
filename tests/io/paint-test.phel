@@ -3,11 +3,11 @@
   (:require phel.string :as str)
   (:require phel-doom.io.render.buffer :refer [buf-mk])
   (:require phel-doom.io.render.main :refer [frame->string])
-  (:require phel-doom.core.level :refer [checkpoint-layout config-for num-levels])
+  (:require phel-doom.core.level :refer [checkpoint-layout l4-layout config-for num-levels])
   (:require phel-doom.core.map :refer [parse-layout])
   (:require phel-doom.core.state :refer [new-player new-world rebuild-pgrid])
   (:require phel-doom-tests.io.render-fixtures :as fixture)
-  (:require phel-doom.io.render.paint :refer [paint-crosshair paint-game-info paint-compass paint-hearts-hud paint-hit-vignette paint-intro-splash paint-reload-ready paint-message message-visible? paint-attack-telegraphs
+  (:require phel-doom.io.render.paint :refer [paint-fortress-clues paint-crosshair paint-game-info paint-compass paint-hearts-hud paint-hit-vignette paint-intro-splash paint-reload-ready paint-message message-visible? paint-attack-telegraphs
                                               strip-visible-width paint-hint-strip]))
 
 ;; ---------------------------------------------------------------------
@@ -674,3 +674,26 @@
           world (key-objective-world :blue (php/deg2rad heading)
                                      (+ 2.5 (php/cos a)) (+ 2.5 (php/sin a)))]
       (is (str/contains? (plain-compass world) expected)))))
+
+(deftest test-fortress-sign-is-visible-with-ascii-glyphs
+  (let [world (assoc (new-world (:grid (parse-layout l4-layout))
+                                (new-player 21.5 20.5 (/ (- 0 php/M_PI) 2.0)))
+                     :level 4)
+        frame (frame->string world (assoc fixture/stats :linux-console? true :subpixel false) 80 24)]
+    (is (str/contains? frame "\e[43;30mS"))))
+
+(deftest test-fortress-markers-stay-hidden-behind-walls
+  (let [base    (assoc (new-world (:grid (parse-layout l4-layout))
+                                  (new-player 21.5 22.5 (/ (- 0 php/M_PI) 2.0))) :level 4)
+        blocked (rebuild-pgrid (assoc-in base [:grid 20 21] 1))
+        frame   (frame->string blocked (assoc fixture/stats :linux-console? true :subpixel false) 80 24)]
+    (is (not (str/contains? frame "\e[43;30mS")))))
+
+(deftest test-fortress-marker-yields-to-the-minimap
+  (let [world     (assoc (new-world (:grid (parse-layout l4-layout))
+                                    (new-player 21.5 20.5 (/ (- 0 php/M_PI) 2.0))) :level 4)
+        distances (php/array_fill 0 80 100.0)
+        visible   (php/implode "" (paint-fortress-clues (buf-mk) world 80 24 distances distances 1 0 80 0 0))
+        covered   (php/implode "" (paint-fortress-clues (buf-mk) world 80 24 distances distances 1 0 0 0 24))]
+    (is (str/contains? visible "\e[43;30mS"))
+    (is (= "" covered))))

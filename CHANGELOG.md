@@ -12,6 +12,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 ### Added
 
 - Follow a mysterious bell through ten short lines in the campaign's opening banners.
+- Read a sign and an abandoned terminal in the level 4 fortress.
 
 - Each level theme has its own wall pattern, from vented steel panels to cracked rock in the final arena.
 

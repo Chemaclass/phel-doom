@@ -13,7 +13,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 - Follow a mysterious bell through ten short lines in the campaign's opening banners.
 - Read a sign and an abandoned terminal in the level 4 fortress.
-
+- Play a local ASCII room with `play --map=courtyard.map` and retry it without changing campaign saves or records.
 - Each level theme has its own wall pattern, from vented steel panels to cracked rock in the final arena.
 
 - Hear a low hum in quiet steel rooms and a dripping sound in moss rooms.

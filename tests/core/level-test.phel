@@ -1124,3 +1124,36 @@
     (is (< (count (:enemies easy)) (count (:enemies hard))))
     (is (= 50 (:ammo-reserve refilled)))
     (is (= (:lives spent) (:lives refilled)))))
+
+(deftest custom-world-keeps-the-authored-door-and-geometry
+  (let [parsed (phel-doom.core.map/parse-custom-map "#####\n#@.D#\n#...#\n#...#\n#####\n")
+        world  (level/build-custom-world parsed :normal)]
+    (is (= (:grid parsed) (:grid world)))
+    (is (= "CUSTOM" (:level-name world)))
+    (is (:custom? world))
+    (is (not (:checkpoint? world)))))
+
+(deftest custom-world-does-not-spawn-enemies-in-isolated-rooms
+  (let [parsed (phel-doom.core.map/parse-custom-map "#########\n#@.....D#\n#########\n#.......#\n#########\n")
+        world  (level/build-custom-world parsed :normal)]
+    (is (every? (fn [enemy] (= 1.5 (:y enemy))) (:enemies world)))))
+
+(deftest custom-world-allows-a-room-with-no-distant-spawn-cells
+  (let [parsed (phel-doom.core.map/parse-custom-map "#####\n#@.D#\n#...#\n#...#\n#####")
+        world  (level/build-custom-world parsed :normal)]
+    (is (= [] (:enemies world)))))
+
+(deftest custom-exit-does-not-open-a-route-for-enemies
+  (let [parsed (phel-doom.core.map/parse-custom-map "#########\n#@D.....#\n#########\n#.......#\n#########")]
+    (is (empty? (:enemies (level/build-custom-world parsed :normal))))))
+
+(deftest custom-revivals-stay-in-the-reachable-room
+  (let [parsed (phel-doom.core.map/parse-custom-map "#########\n#@.....D#\n#########\n#.......#\n#########")
+        world  (level/build-custom-world parsed :normal)
+        dead   (assoc (first (:enemies world)) :alive false :respawn-after 0.01)]
+    (is (= [[1.5 1.5] [2.5 1.5] [3.5 1.5] [4.5 1.5] [5.5 1.5] [6.5 1.5]] (:respawn-cells dead)))
+    (rng/seed! 42)
+    (foreach [_ (range 20)]
+      (let [revived (first (phel-doom.core.enemy/advance [dead] (:grid world) 1.5 1.5 0.1 1.0 true))]
+        (is (:alive revived))
+        (is (= 1.5 (:y revived)))))))

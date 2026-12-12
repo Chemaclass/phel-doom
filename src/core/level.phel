@@ -3,7 +3,7 @@
   (:require phel-doom.core.state      :refer [boss-phase-openings max-backpacks max-lives new-player new-world onboarding-hint-secs rebuild-pgrid with-enemies])
   (:require phel-doom.core.map        :refer [cell-door cell-secret cell-wall escape-grid escape-gates lock-cells count-secrets parse-layout place-exit random-grid random-spawn scatter-walls seed-secrets])
   (:require phel-doom.core.engine     :refer [cast-frame cast-ray])
-  (:require phel-doom.core.enemy      :refer [default-wander-fraction endless-enemies promote-wanderers spawn-enemies-mixed])
+  (:require phel-doom.core.enemy      :refer [default-wander-fraction endless-enemies new-enemy promote-wanderers spawn-enemies-mixed])
   (:require phel-doom.core.enemy-ai   :refer [aggression-for])
   (:require phel-doom.core.enemies    :refer [default-lives-for])
   (:require phel-doom.core.difficulty :refer [normalise scale-cfg])
@@ -941,3 +941,46 @@
       (assoc world :wave wave :recovery 0.0 :ammo-reserve ammo
              :ammo-boxes [] :hearts [] :armors []
              :enemies (endless-enemies (:grid world) (:player world) wave (:difficulty world))))))
+
+(defn- custom-spawn-cells [parsed]
+  (let [grid (:grid parsed)
+        seen (:reachable parsed)
+        h    (count grid)
+        w    (count (first grid))]
+    (loop [x 1 y 1 result []]
+      (cond
+        (>= y (- h 1)) result
+        (>= x (- w 1)) (recur 1 (+ y 1) result)
+        :else
+        (recur (+ x 1) y (if (some? (php/aget seen (+ (* y w) x)))
+                           (conj result [(+ x 0.5) (+ y 0.5)])
+                           result))))))
+
+(defn- custom-enemies [cells [px py] cfg diff]
+  (let [distant? (fn [[x y]]
+                   (let [dx (- x px)
+                         dy (- y py)]
+                     (>= (+ (* dx dx) (* dy dy)) (* enemy-min-spawn-dist enemy-min-spawn-dist))))]
+    (loop [remaining (vec (filter distant? cells)) enemies []]
+      (if (or (empty? remaining) (>= (count enemies) (:enemies cfg)))
+        (promote-wanderers enemies default-wander-fraction)
+        (let [point  (get remaining (rng/int! (count remaining)))
+              [x y]  point
+              enemy  (assoc (new-enemy x y (:enemy-lives cfg) :imp)
+                            :respawn-cells cells :state :dormant :aggression (aggression-for 1))
+              tagged (if (= diff :nightmare) (assoc enemy :nightmare? true) enemy)]
+          (recur (vec (remove (fn [item] (= item point)) remaining)) (conj enemies tagged)))))))
+
+(defn build-custom-world [parsed difficulty]
+  (let [diff    (normalise difficulty)
+        cfg     (scale-cfg (assoc (config-for 1) :enemy-lives (default-lives-for :imp)) diff)
+        grid    (:grid parsed)
+        [px py] (:spawn parsed)
+        initial (new-world grid (new-player px py 0.0))
+        foes    (custom-enemies (custom-spawn-cells parsed) (:spawn parsed) cfg diff)]
+    (assoc (with-enemies initial foes)
+           :custom? true :level 1 :level-name "CUSTOM" :difficulty diff
+           :lives max-lives :owned-weapons #{:pistol} :backpack-level 0
+           :theme :base :enemy :imp :chase-speed (:chase cfg)
+           :secrets-total (count-secrets grid) :secrets-found 0
+           :door-lock nil :intro-secs 1.5 :hint-secs 0.0)))

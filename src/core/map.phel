@@ -644,3 +644,41 @@
                          [(+ 0.5 sx) (+ 0.5 y)]
                          spawn)]
           (recur (php/+ y 1) (conj grid row) spawn'))))))
+
+(defn parse-custom-map [text]
+  (let [normal  (php/str_replace "\r\n" "\n" text)
+        content (if (= "\n" (php/substr normal -1)) (php/substr normal 0 -1) normal)
+        rows    (php/explode "\n" content)
+        h       (php/count rows)
+        w       (php/strlen (php/aget rows 0))]
+    (if (or (< w 5) (> w 128) (< h 5) (> h 128))
+      {:error "Map dimensions must be between 5 and 128 cells"}
+      (loop [y 0 x 0 grid [] row [] spawn nil exit nil]
+        (if (= y h)
+          (cond
+            (nil? spawn) {:error "Map needs exactly one start (@)"}
+            (nil? exit)  {:error "Map needs exactly one exit (D)"}
+            :else
+            (let [[sx sy] spawn
+                  [dx dy] exit
+                  seen    (flood-reachable grid sx sy)
+                  key     (+ (* dy w) dx)]
+              (if (not (some (fn [offset] (php/aget seen (+ key offset))) [1 -1 w (- 0 w)]))
+                {:error "Exit is unreachable from the start"}
+                {:grid grid :spawn [(+ sx 0.5) (+ sy 0.5)] :exit exit :reachable seen})))
+          (let [line (php/aget rows y)]
+            (cond
+              (not (= w (php/strlen line))) {:error (str "Row " (+ y 1) " has a different width")}
+              (= x w)                       (recur (+ y 1) 0 (conj grid row) [] spawn exit)
+              :else
+              (let [ch    (php/substr line x 1)
+                    edge? (or (= x 0) (= y 0) (= x (- w 1)) (= y (- h 1)))
+                    value (get {"#" cell-wall "." cell-floor "@" cell-floor "D" cell-door "S" cell-secret} ch)]
+                (cond
+                  (nil? value)                   {:error (str "Unknown character at row " (+ y 1) ", column " (+ x 1))}
+                  (and edge? (not (= ch "#")))   {:error (str "Perimeter must be walls at row " (+ y 1) ", column " (+ x 1))}
+                  (and (= ch "@") (some? spawn)) {:error "Map needs exactly one start (@)"}
+                  (and (= ch "D") (some? exit))  {:error "Map needs exactly one exit (D)"}
+                  :else                          (recur y (+ x 1) grid (conj row value)
+                                                        (if (= ch "@") [x y] spawn)
+                                                        (if (= ch "D") [x y] exit)))))))))))

@@ -2,6 +2,14 @@
 
 `src/core/map.phel` defines the grid, cell types, generation and lookup helpers. See [level-system.md](level-system.md) for how levels use them.
 
+## Local map files
+
+Copy [courtyard.map](../courtyard.map) and edit it as plain ASCII. Each row has the same width. Both width and height must be 5 to 128 cells. Use LF or CRLF line endings and at most 16,640 bytes. The last line break is optional.
+
+Use `#` for walls and `.` for floor. Enclose all four edges with walls. Add exactly one start `@` and one exit `D` inside. You must be able to walk to the exit without opening a secret. Mark optional secret walls with `S`. Spaces, tabs and other symbols are invalid.
+
+The player faces east. The game keeps the walls and exit where you put them. It places up to the opening level's difficulty-adjusted number of imps on reachable floor at least three cells from the start. In a small room there may be none.
+
 ## Cells
 
 A grid is a vector of integer rows. Use the named constants rather than raw literals.

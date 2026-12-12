@@ -73,26 +73,23 @@
    "############################"])
 
 (def l5-layout
-  "Flat 30x26 chamber for the L5 cyberdemon arena. Spawn `@` is south
-   (cell 14, row 22 -> centre 14.5, 22.5). The red-locked exit `R` is on
-   the east wall at the spawn row (row 22, col 29)."
   ["##############################"
    "#............................#"
    "#............................#"
    "#............................#"
    "#............................#"
+   "#......###.........###.......#"
+   "#......###.........###.......#"
+   "#......###.........###.......#"
    "#............................#"
    "#............................#"
-   "#............................#"
-   "#............................#"
-   "#............................#"
-   "#............................#"
-   "#............................#"
-   "#............................#"
-   "#............................#"
-   "#............................#"
-   "#............................#"
-   "#............................#"
+   "#...###.....#####.....###....#"
+   "#...###.....#####.....###....#"
+   "#...###.....#####.....###....#"
+   "#...####...##############....#"
+   "#...###.....#####.....###....#"
+   "#...###.....#####.....###....#"
+   "#.............T..............#"
    "#............................#"
    "#............................#"
    "#............................#"
@@ -317,17 +314,19 @@
     :spawn-angle (/ (- 0 php/M_PI) 2.0)
     :enemy-min-dist 6.0
     :switches [{:at [24 12] :targets [[25 13] [25 14] [26 13] [26 14]]}]}
-   ;; L5 — the cyberdemon arena. A flat 30x26 arena with random interior
-   ;; walls, red-locked: the red-locked exit + keycard are placed at random
-   ;; reachable spots. Keeps the L5 identity (name, cyber+imp mix, chase 1.6,
-   ;; red lock, rocket drop).
    {:enemy :cyber :chase 1.6 :name "cyberdemons" :door-lock :red :theme :clay
     ;; Two cyberdemons, not five: a cyber is boss-tier (5 HP, 3-dmg hits),
     ;; so five turned L5 into a brick wall out-gunning L10's actual boss.
     ;; Imp fodder fills the arena for pressure without the pile-up.
     :enemies [{:type :cyber :count 2}
               {:type :imp   :count 4}]
-    :layout l5-layout :walls 22}
+    :layout l5-layout
+    :spawn-angle (/ (- 0 php/M_PI) 2.0)
+    :exit-candidates [[6 0] [14 0] [22 0]]
+    :key-spawn [4.5 5.5]
+    :shutters {:at [14 16] :west [[8 13] [9 13] [10 13]]
+               :east [[18 13] [19 13] [20 13]]
+               :side :west :pending [] :elapsed 0.0}}
 
    ;; --- L6-L10 ----------------------------------------------------
    ;; Progressive mixed-monster rooms; L10 hand-authored boss arena.
@@ -838,10 +837,16 @@
          specs       (normalise-enemies cfg)
          angle       (or (:spawn-angle cfg) (php/* (rng/int! 360) (php// php/M_PI 180.0)))
          initial     (new-world grid (new-player px py angle))
-         world       (if (= lv 1)
+         world       (cond
+                       (= lv 1)
                        (assoc (assoc-in initial [:player :angle] (opening-angle initial)) :checkpoint? true)
-                       initial)
-         spawn-grid  (if-let [height (:yard-height cfg)] (vec (take height grid)) grid)
+                       (:shutters cfg) (assoc initial :shutters (:shutters cfg))
+                       :else           initial)
+         ;; Keep the open bay clear so a pickup cannot block the first switch.
+         placement   (if-let [shutters (:shutters cfg)]
+                       (reduce (fn [g [x y]] (assoc-in g [y x] cell-wall)) grid (:west shutters))
+                       grid)
+         spawn-grid  (if-let [height (:yard-height cfg)] (vec (take height placement)) placement)
          spawned     (spawn-enemies-mixed spawn-grid specs
                                           (or (:enemy-min-dist cfg) enemy-min-spawn-dist) px py)
          ;; Nightmare: stamp every spawned enemy so respawn picks the
@@ -870,15 +875,15 @@
             :difficulty    diff'
             :backpack-level (pack->level pack)
             :owned-weapons (or owned #{:pistol})
-            :keycards      (maybe-spawn-keycard grid lock (:key-spawn cfg))
-            :hearts        (maybe-spawn-heart grid life (heart-count cfg))
-            :armors        (maybe-spawn-armor grid)
-            :berserks      (maybe-spawn-berserk grid)
-            :invulns       (maybe-spawn-invuln grid)
-            :soulspheres   (maybe-spawn-soulsphere grid)
-            :armor-shards  (spawn-armor-shards grid (armor-shard-count cfg))
-            :backpacks     (maybe-spawn-backpack grid lv pack)
-            :weapon-pickups (maybe-spawn-weapon-pickups grid lv (or owned #{:pistol}))
+            :keycards      (maybe-spawn-keycard placement lock (:key-spawn cfg))
+            :hearts        (maybe-spawn-heart placement life (heart-count cfg))
+            :armors        (maybe-spawn-armor placement)
+            :berserks      (maybe-spawn-berserk placement)
+            :invulns       (maybe-spawn-invuln placement)
+            :soulspheres   (maybe-spawn-soulsphere placement)
+            :armor-shards  (spawn-armor-shards placement (armor-shard-count cfg))
+            :backpacks     (maybe-spawn-backpack placement lv pack)
+            :weapon-pickups (maybe-spawn-weapon-pickups placement lv (or owned #{:pistol}))
             :door-lock     lock
             ;; Visual theme kw (render resolves it to a floor gradient
             ;; base code). Defaults to :base so an un-themed level renders
@@ -891,7 +896,7 @@
             ;; F-press targets. Defaults to [] when the level has no
             ;; switches.
             :switches      (or (:switches cfg) [])
-            :ammo-boxes    (spawn-ammo-boxes grid (ammo-box-count cfg))
+            :ammo-boxes    (spawn-ammo-boxes placement (ammo-box-count cfg))
             :chase-speed   (:chase cfg)
             ;; Primary type fallback for render — used when an enemy
             ;; doesn't carry its own :type (defensive only, every

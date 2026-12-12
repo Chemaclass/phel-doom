@@ -18,6 +18,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 - Continue a quick-save from the title with `C` and see its level, difficulty and date.
 - Earn three campaign milestones and check progress with `M` on the title screen.
 - Compare each level time with your previous best on the same difficulty.
+- Press `F` at the level 5 control to switch shutter bays or follow the outer walkway to the red key.
 - Share a campaign layout with `--seed` and copy its code from the info screen.
 - Start level 1 facing open space when a nearby wall fills the view.
 - Give level 4 two routes to the blue key, a hidden reward and a shortcut back to the gate.

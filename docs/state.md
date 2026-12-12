@@ -15,6 +15,7 @@ The world is one immutable Phel map, threaded through the loop and replaced ever
  :light-grid  <PHP array (y*width+x) of per-cell shade bias (#418)>
  :width :height <int>
  :visited     <PHP array keyed (y*width+x)>  ; minimap fog: 1 = seen, missing = unseen
+ :shutters    <optional level 5 control, bays, target side, pending steps and elapsed time>
  :switches    <vector of {:at [x y] :targets [[x y] ...]}>  ; F-key switches (#62)
 
  :player      <player map, see below>
@@ -125,7 +126,9 @@ A missing key reads as nil, so readers default with `(or (:k world) 0)`. `frame-
 
 `:grid` is a persistent vector of vectors, good for pure updates. `:pgrid` is a PHP-native `array(array(...))` mirror that the raycaster and minimap hot loops read with `php/aget`, skipping Phel's polymorphic collection dispatch.
 
-Both must change together. After any grid edit (secret reveal, switch toggle, a demo phase, a savegame load) call `rebuild-pgrid`. It re-derives `:pgrid` and `:light-grid` and clears `:visited-at`. Without it the 3D view paints the old cell, and the player walks through a wall that still looks solid.
+On level 5, `start-shutters` queues three openings followed by three closures. Each `[x y cell]` step takes 0.8 seconds of game time. A blocked step waits for the cell to clear. Saving preserves the queue and the fraction of a step already played.
+
+Both grids must change together. After any grid edit (secret reveal, switch toggle, a demo phase, a savegame load) call `rebuild-pgrid`. It re-derives `:pgrid` and `:light-grid` and clears `:visited-at`. Without it the 3D view paints the old cell, and the player walks through a wall that still looks solid.
 
 `:light-grid` (#418) is the third derived array: per-cell shade biases from `core/light/build-light-grid`, read once per column when the Room light setting is on. None of the three is saved ([savegame.md](savegame.md#dropped-fields)).
 

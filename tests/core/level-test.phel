@@ -1,6 +1,6 @@
 (ns phel-doom-tests.core.level-test
   (:require phel.test :refer [deftest is])
-  (:require phel-doom.core.state :refer [new-world new-player])
+  (:require phel-doom.core.state :refer [new-world new-player start-shutters tick-shutters])
   (:require phel-doom.core.level :as level)
   (:require phel-doom.core.level :refer [ammo-box-count armor-shard-count config-for heart-count num-levels build-world opening-angle place-secret-reward secret-trophies])
   (:require phel-doom.core.map :refer [door? cell-floor cell-wall cell-secret cell-door cell-door-blue cell-door-boss find-door-cell passable? toggle-switch])
@@ -772,5 +772,41 @@
         (is (= 1 (count doors)))
         (is (true? (get door 2)))
         (is (contains? #{[5 0] [13 0] [21 0]} [(get door 0) (get door 1)]))
+        (php/array_push spots (str (get door 0) "," (get door 1)))))
+    (is (> (php/count (php/array_unique spots)) 1))))
+
+(deftest test-level-five-has-shutter-controller
+  (rng/seed! 1)
+  (is (map? (:shutters (build-world 5 5)))))
+
+(deftest test-level-five-service-walk-and-red-key-stay-accessible
+  (let [spots (php/array)]
+    (foreach [seed (range 1 21)]
+      (rng/seed! seed)
+      (let [world   (build-world 5 5)
+            grid    (:grid world)
+            player  (:player world)
+            swapped (tick-shutters (start-shutters world) 4.8)
+            doors   (exit-doors grid 14 22)
+            door    (first doors)]
+        (is (= [14.5 22.5 (/ (- 0 php/M_PI) 2.0)]
+               [(:x player) (:y player) (:angle player)]))
+        (is (empty? (get-in swapped [:shutters :pending])))
+        (is (= grid (:grid (tick-shutters (start-shutters swapped) 4.8))))
+        (foreach [route [grid (:grid swapped)]]
+          (is (= cell-floor (get-in route [1 (get door 0)])))
+          (foreach [y [2 22]]
+            (is (every? (fn [x] (= cell-floor (get-in route [y x]))) (range 2 27))
+                (str "seed " seed ", clear service walk at y=" y)))
+          (foreach [x [2 26]]
+            (is (every? (fn [y] (= cell-floor (get-in route [y x]))) (range 2 23))
+                (str "seed " seed ", clear service walk at x=" x)))
+          (is (every? (fn [x] (= cell-floor (get-in route [5 x]))) (range 2 6))))
+        (is (some (fn [k] (= [4.5 5.5 :red] [(:x k) (:y k) (:colour k)])) (:keycards world)))
+        (is (= 1 (count doors)))
+        (is (true? (get door 2)))
+        (is (contains? #{[6 0] [14 0] [22 0]} [(get door 0) (get door 1)]))
+        (is (not (passable? grid #{} (get door 0) (get door 1))))
+        (is (passable? grid #{:red} (get door 0) (get door 1)))
         (php/array_push spots (str (get door 0) "," (get door 1)))))
     (is (> (php/count (php/array_unique spots)) 1))))

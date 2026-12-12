@@ -1,11 +1,11 @@
 (ns phel-doom-tests.commands.play-test
   (:require phel.test :refer [deftest is])
   (:require phel-doom.io.savegame :as savegame)
-  (:require phel-doom.core.state  :refer [new-player new-world with-enemies])
+  (:require phel-doom.core.state  :refer [new-player new-world with-enemies tick-shutters])
   (:require phel-doom.core.combat :refer [hit-player-at])
   (:require phel-doom.core.enemy  :refer [new-enemy])
   (:require phel-doom.core.level  :refer [build-world])
-  (:require phel-doom.core.map :refer [cell-floor find-door-cell passable?])
+  (:require phel-doom.core.map :refer [cell-floor cell-wall find-door-cell passable?])
   (:require phel-doom.core.rng    :as rng)
   (:require phel-doom.commands.play  :refer [tick-world frame-stats resumed-pause? step-pause-menu
                                              apply-mouse-look clamp-frame-ms adopt-loaded-world
@@ -901,3 +901,96 @@
                     (milestone-events (start-run-stats 1) {:difficulty :normal} (door-result world 0.0 2.0)))]
     (is (= [:untouched] (events protected)))
     (is (= [] (events hurt)))))
+
+(defn- machine-world []
+  (rng/seed! 7)
+  (assoc (with-enemies (build-world 5 10) [])
+         :player (new-player 14.5 17.5 (/ (- 0 php/M_PI) 2.0))
+         :keycards [] :ammo-boxes [] :armor-shards [] :hearts [] :armors []
+         :berserks [] :invulns [] :soulspheres [] :backpacks [] :weapon-pickups []))
+
+(defn- press-machine-switch [world]
+  (tick-world world "f" 0.0 (assoc no-edges :action true)))
+
+(defn- advance-shutters [world n]
+  (if (= n 0) world (recur (tick-shutters world 0.8) (- n 1))))
+
+(defn- shutter-cells [world]
+  (mapv (fn [x] (get-in (:grid world) [13 x])) [8 9 10 18 19 20]))
+
+(deftest test-machine-opens-one-side-before-closing-the-other
+  (let [start      (machine-world)
+        running    (press-machine-switch start)
+        first-step (tick-shutters running 0.8)
+        open       (advance-shutters running 3)
+        done       (advance-shutters running 6)]
+    (is (= [0 0 0 1 1 1] (shutter-cells start)))
+    (is (= [0 0 0 0 1 1] (shutter-cells first-step)))
+    (is (= [0 0 0 0 0 0] (shutter-cells open)))
+    (is (= [1 1 1 0 0 0] (shutter-cells done)))
+    (is (= cell-floor (php/aget (php/aget (:pgrid first-step) 13) 18)))
+    (is (= cell-wall (php/aget (php/aget (:pgrid done) 13) 8)))
+    (is (= "Opening east shutter" (:msg-text (frame-stats running 60 16.0))))))
+
+(deftest test-machine-return-opens-west-before-closing-east
+  (let [east-open (advance-shutters (press-machine-switch (machine-world)) 6)
+        returning (press-machine-switch east-open)
+        mid       (advance-shutters returning 3)
+        done      (advance-shutters returning 6)]
+    (is (= [0 0 0 0 0 0] (shutter-cells mid)))
+    (is (= [0 0 0 1 1 1] (shutter-cells done)))))
+
+(deftest test-machine-ignores-use-while-moving-and-away-from-control
+  (let [start    (machine-world)
+        running  (press-machine-switch start)
+        repeated (press-machine-switch running)
+        away     (press-machine-switch (assoc start :player (new-player 14.5 18.5 (/ (- 0 php/M_PI) 2.0))))]
+    (is (= (:shutters running) (:shutters repeated)))
+    (is (= (:grid start) (:grid away)))
+    (is (= (:shutters start) (:shutters away)))))
+
+(deftest test-machine-pauses-and-resumes-in-the-game-loop
+  (let [running (press-machine-switch (machine-world))
+        paused  (tick-world (assoc running :paused true) "" 2.0 no-edges)
+        resumed (tick-world (assoc paused :paused false) "" 0.8 no-edges)]
+    (is (= (:shutters running) (:shutters paused)))
+    (is (= (:grid running) (:grid paused)))
+    (is (= [0 0 0 0 1 1] (shutter-cells resumed)))))
+
+(deftest test-machine-waits-for-occupants-and-pickups-in-both-directions
+  (let [west-closing (advance-shutters (press-machine-switch (machine-world)) 3)
+        east-closing (advance-shutters (press-machine-switch (advance-shutters west-closing 3)) 3)]
+    (foreach [[world x] [[west-closing 8] [east-closing 18]]]
+      (let [position       {:x (+ x 0.5) :y 13.5}
+            player-blocked (assoc world :player (new-player (+ x 0.5) 13.5 0.0))
+            enemy-blocked  (assoc world :enemies [(assoc (new-enemy (+ x 0.5) 13.5) :alive true)])]
+        (foreach [blocked [player-blocked enemy-blocked]]
+          (let [waiting  (tick-shutters blocked 0.8)
+                clear    (assoc waiting :player (new-player 14.5 17.5 0.0) :enemies [])
+                finished (tick-shutters clear 0.8)]
+            (is (= cell-floor (get-in (:grid waiting) [13 x])))
+            (is (= cell-wall (get-in (:grid finished) [13 x])))))
+        (foreach [item-key [:keycards :ammo-boxes :armor-shards :hearts :armors :berserks
+                            :invulns :soulspheres :backpacks :weapon-pickups]]
+          (let [waiting  (tick-shutters (assoc world item-key [position]) 0.8)
+                finished (tick-shutters (assoc waiting item-key []) 0.8)]
+            (is (= cell-floor (get-in (:grid waiting) [13 x])) (str item-key " blocks closing"))
+            (is (= cell-wall (get-in (:grid finished) [13 x])) (str item-key " removal resumes closing"))))))))
+
+(deftest test-machine-never-overwrites-exit-or-switch
+  (let [closing (advance-shutters (press-machine-switch (machine-world)) 3)]
+    (foreach [cell [2 3 4 5 7 8 9]]
+      (let [world  (assoc-in closing [:grid 13 8] cell)
+            result (tick-shutters world 0.8)]
+        (is (= cell (get-in (:grid result) [13 8])) (str "protected cell " cell))))))
+
+(deftest test-level-ten-switch-still-changes-its-targets
+  (rng/seed! 7)
+  (let [world  (with-enemies (build-world 10 10) [])
+        switch (first (:switches world))
+        [x y]  (:at switch)
+        target (first (:targets switch))
+        before (get-in (:grid world) [(get target 1) (get target 0)])
+        near   (assoc world :player (new-player (+ x 0.5) (+ y 1.5) (/ (- 0 php/M_PI) 2.0)))
+        after  (press-machine-switch near)]
+    (is (not= before (get-in (:grid after) [(get target 1) (get target 0)])))))

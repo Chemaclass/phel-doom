@@ -46,4 +46,6 @@ Phel types map to JSON arrays:
 
 `world->savestring` wraps the world in `{"version": N, "world": ...}`. `savestring->world` returns nil for malformed JSON, a version mismatch, or a `world` that is not an encoded map; the HUD then shows `NO SAVE`. Bump `save-version` (currently 1) on an incompatible world change.
 
+Level 5 saves include the shutter positions, destination, remaining steps and time spent on the current step. The loader checks the control and bay coordinates against the level layout and rejects an invalid timer or step sequence. Older saves without shutters keep their original grid.
+
 Version 1 still loads old saves: `state/backpack-level` reads a pre-#68 `:backpack?` boolean as level 1. Do not remove that path without bumping the version.

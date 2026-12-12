@@ -105,6 +105,6 @@ Hitscan reuses the same projection. A shot connects when the fixed screen-centre
 Two private atoms memoize input-determined data:
 
 - `offset-cache`: per-column FOV offsets and their cosines, built once per width.
-- `pause-cast-cache`: single-slot copy of the last cast, read only while paused (player and grid frozen). Active frames never touch it, so pause overlays and the help menu cost no cast.
+- `pause-cast-cache` holds the last paused cast. It matches viewport size, player position, angle and grid identity. A switch or shutter change between pauses forces a new cast, even when the player stays still. Active frames never touch it, so pause overlays and the help menu cost no cast.
 
 Neither cache changes results for given inputs, so casts remain referentially transparent. Tests check distances, side bits, hit cells and array lengths against literal grids.

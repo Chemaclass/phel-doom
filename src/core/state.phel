@@ -1,6 +1,7 @@
 (ns phel-doom.core.state
   (:require phel-doom.core.weapons :refer [initial-weapon-state])
-  (:require phel-doom.core.light :refer [build-light-grid]))
+  (:require phel-doom.core.light :refer [build-light-grid])
+  (:require phel-doom.core.map :refer [cell-floor cell-wall toggle-switch-cell]))
 
 (defn new-player
   "Create a player record with floating-point position and angle in
@@ -124,6 +125,74 @@
          ;; (secret reveal / switch toggle) AND on load (savestring->world
          ;; calls this) - never serialized.
          :light-grid (build-light-grid (:grid world))))
+
+(def shutter-step-seconds 0.8)
+
+(defn shutter-steps [shutters side]
+  (let [opening (get shutters side)
+        closing (get shutters (if (= side :west) :east :west))]
+    (vec (concat (map (fn [[x y]] [x y cell-floor]) opening)
+                 (map (fn [[x y]] [x y cell-wall]) closing)))))
+
+(defn start-shutters [world]
+  (let [{:keys [at side pending]} (:shutters world)]
+    (if (or (nil? at) (seq pending))
+      world
+      (let [next-side (if (= side :west) :east :west)
+            [x y]     at]
+        (-> world
+            (assoc :grid (toggle-switch-cell (:grid world) x y))
+            (assoc-in [:shutters :side] next-side)
+            (assoc-in [:shutters :pending] (shutter-steps (:shutters world) next-side))
+            (assoc-in [:shutters :elapsed] 0.0)
+            (assoc-in [:shutters :blocked?] false)
+            (rebuild-pgrid))))))
+
+(defn shutter-cue [world]
+  (let [{:keys [pending side blocked?]} (:shutters world)]
+    (when (seq pending)
+      (cond
+        blocked?                             "Shutter blocked"
+        (= cell-wall (last (first pending))) (if (= side :east) "Closing west shutter" "Closing east shutter")
+        (= side :east)                       "Opening east shutter"
+        :else                                "Opening west shutter"))))
+
+(def- shutter-pickup-keys
+  [:keycards :ammo-boxes :armor-shards :hearts :armors :berserks :invulns
+   :soulspheres :backpacks :weapon-pickups])
+
+(defn- in-shutter-cell? [entity x y]
+  (and (map? entity) (number? (:x entity)) (number? (:y entity))
+       (= x (php/intval (:x entity))) (= y (php/intval (:y entity)))))
+
+(defn- shutter-occupied? [world x y]
+  (or (in-shutter-cell? (:player world) x y)
+      (some (fn [e] (and (:alive e) (in-shutter-cell? e x y))) (:enemies world))
+      (some (fn [item-key] (some (fn [item] (in-shutter-cell? item x y)) (get world item-key)))
+            shutter-pickup-keys)))
+
+(defn tick-shutters [world dt]
+  (let [shutters (:shutters world)]
+    (if (or (nil? shutters) (not (seq (:pending shutters))) (:paused world) (:help? world))
+      world
+      (loop [w world remaining (+ (or (:elapsed shutters) 0.0) (max 0.0 dt))]
+        (let [pending (get-in w [:shutters :pending])]
+          (cond
+            (not (seq pending))                                (assoc-in w [:shutters :elapsed] 0.0)
+            (< (+ remaining 0.000000001) shutter-step-seconds) (assoc-in w [:shutters :elapsed] remaining)
+            :else
+            (let [[x y desired] (first pending)
+                  existing      (get-in (:grid w) [y x])
+                  blocked?      (or (not (or (= existing cell-floor) (= existing cell-wall)))
+                                    (and (= desired cell-wall) (shutter-occupied? w x y)))]
+              (if blocked?
+                (-> w (assoc-in [:shutters :blocked?] true) (assoc-in [:shutters :elapsed] shutter-step-seconds))
+                (let [updated (-> w
+                                  (assoc-in [:grid y x] desired)
+                                  (assoc-in [:shutters :pending] (vec (rest pending)))
+                                  (assoc-in [:shutters :blocked?] false)
+                                  (rebuild-pgrid))]
+                  (recur updated (max 0.0 (- remaining shutter-step-seconds))))))))))))
 
 (defn new-world
   {:doc "Bundle map grid and player into the world state. Stores a PHP-native

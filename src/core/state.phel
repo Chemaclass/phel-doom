@@ -126,20 +126,24 @@
          ;; calls this) - never serialized.
          :light-grid (build-light-grid (:grid world))))
 
+(def shutter-step-seconds 0.8)
+
+(defn shutter-steps [shutters side]
+  (let [opening (get shutters side)
+        closing (get shutters (if (= side :west) :east :west))]
+    (vec (concat (map (fn [[x y]] [x y cell-floor]) opening)
+                 (map (fn [[x y]] [x y cell-wall]) closing)))))
+
 (defn start-shutters [world]
-  (let [{:keys [at west east side pending]} (:shutters world)]
+  (let [{:keys [at side pending]} (:shutters world)]
     (if (or (nil? at) (seq pending))
       world
-      (let [opening   (if (= side :west) east west)
-            closing   (if (= side :west) west east)
-            next-side (if (= side :west) :east :west)
+      (let [next-side (if (= side :west) :east :west)
             [x y]     at]
         (-> world
             (assoc :grid (toggle-switch-cell (:grid world) x y))
             (assoc-in [:shutters :side] next-side)
-            (assoc-in [:shutters :pending]
-                      (vec (concat (map (fn [[cx cy]] [cx cy cell-floor]) opening)
-                                   (map (fn [[cx cy]] [cx cy cell-wall]) closing))))
+            (assoc-in [:shutters :pending] (shutter-steps (:shutters world) next-side))
             (assoc-in [:shutters :elapsed] 0.0)
             (assoc-in [:shutters :blocked?] false)
             (rebuild-pgrid))))))
@@ -174,21 +178,21 @@
       (loop [w world remaining (+ (or (:elapsed shutters) 0.0) (max 0.0 dt))]
         (let [pending (get-in w [:shutters :pending])]
           (cond
-            (not (seq pending))       (assoc-in w [:shutters :elapsed] 0.0)
-            (< remaining 0.799999999) (assoc-in w [:shutters :elapsed] remaining)
+            (not (seq pending))                                (assoc-in w [:shutters :elapsed] 0.0)
+            (< (+ remaining 0.000000001) shutter-step-seconds) (assoc-in w [:shutters :elapsed] remaining)
             :else
             (let [[x y desired] (first pending)
                   existing      (get-in (:grid w) [y x])
                   blocked?      (or (not (or (= existing cell-floor) (= existing cell-wall)))
                                     (and (= desired cell-wall) (shutter-occupied? w x y)))]
               (if blocked?
-                (-> w (assoc-in [:shutters :blocked?] true) (assoc-in [:shutters :elapsed] 0.8))
+                (-> w (assoc-in [:shutters :blocked?] true) (assoc-in [:shutters :elapsed] shutter-step-seconds))
                 (let [updated (-> w
                                   (assoc-in [:grid y x] desired)
                                   (assoc-in [:shutters :pending] (vec (rest pending)))
                                   (assoc-in [:shutters :blocked?] false)
                                   (rebuild-pgrid))]
-                  (recur updated (max 0.0 (- remaining 0.8))))))))))))
+                  (recur updated (max 0.0 (- remaining shutter-step-seconds))))))))))))
 
 (defn new-world
   {:doc "Bundle map grid and player into the world state. Stores a PHP-native

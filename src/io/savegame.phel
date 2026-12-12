@@ -1,8 +1,8 @@
 (ns phel-doom.io.savegame
-  (:require phel-doom.core.level :refer [num-levels])
+  (:require phel-doom.core.level :refer [config-for num-levels])
   (:require phel-doom.core.rng :refer [valid-seed?])
   (:require phel-doom.core.settings :refer [valid-difficulty?])
-  (:require phel-doom.core.state :refer [empty-moves rebuild-pgrid]))
+  (:require phel-doom.core.state :refer [empty-moves rebuild-pgrid shutter-steps shutter-step-seconds]))
 
 ;; ---------------------------------------------------------------------
 ;; Mid-level save / load (issue #63). The immutable `:world` map is pure
@@ -106,6 +106,22 @@
     (php/aset o "world"   (encode clean))
     (php/json_encode o)))
 
+(defn- valid-shutters? [world]
+  (let [saved (:shutters world)]
+    (or (nil? saved)
+        (and (map? saved) (= 5 (:level world))
+             (let [cfg                            (config-for 5)
+                   layout                         (:layout cfg)
+                   original                       (:shutters cfg)
+                   {:keys [elapsed pending side]} saved]
+               (and (= (:height world) (count layout))
+                    (= (:width world) (php/strlen (first layout)))
+                    (every? (fn [key] (= (get saved key) (get original key))) [:at :west :east])
+                    (contains? #{:east :west} side)
+                    (number? elapsed) (<= 0 elapsed) (<= elapsed shutter-step-seconds)
+                    (vector? pending)
+                    (= pending (vec (take-last (count pending) (shutter-steps original side))))))))))
+
 (defn- valid-world? [world]
   (let [grid   (:grid world)
         player (:player world)
@@ -116,6 +132,7 @@
          (not (some (fn [row]
                       (or (not (vector? row)) (not= width (count row))
                           (some (fn [cell] (not (php/is_int cell))) row))) grid))
+         (valid-shutters? world)
          (map? player) (number? (:angle player))
          (or (nil? (:pitch player)) (number? (:pitch player)))
          (set? (:owned-weapons world)) (set? (:held-keys world))

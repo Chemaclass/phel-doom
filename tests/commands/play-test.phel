@@ -1,11 +1,12 @@
 (ns phel-doom-tests.commands.play-test
   (:require phel.test :refer [deftest is])
+  (:require phel.string :as str)
   (:require phel-doom.io.savegame :as savegame)
-  (:require phel-doom.core.state  :refer [new-player new-world with-enemies tick-shutters tick-escape])
+  (:require phel-doom.core.state  :refer [new-player new-world with-enemies tick-shutters tick-escape advance-boss-phase])
   (:require phel-doom.core.combat :refer [hit-player-at])
   (:require phel-doom.core.enemy  :refer [new-enemy])
   (:require phel-doom.core.level  :refer [build-world num-levels secret-trophies])
-  (:require phel-doom.core.map :refer [cell-floor cell-secret cell-wall find-door-cell passable?])
+  (:require phel-doom.core.map :refer [cell-floor cell-secret cell-wall find-door-cell passable? toggle-switch])
   (:require phel-doom.core.rng    :as rng)
   (:require phel-doom.commands.play  :refer [tick-world frame-stats resumed-pause? step-pause-menu
                                              apply-mouse-look clamp-frame-ms adopt-loaded-world
@@ -1184,3 +1185,114 @@
 (deftest test-escape-only-starts-between-the-posts
   (let [world (assoc (escape-world) :player (new-player 1.5 20.5 0.0))]
     (is (= 0 (get-in (tick-escape world 0.1) [:escape :stage])))))
+
+(deftest test-boss-arena-enters-phase-two-at-half-health
+  (rng/seed! 7)
+  (let [world   (build-world 10 10)
+        wounded (update world :enemies
+                        (fn [es] (mapv (fn [e] (if (= :cyber (:type e))
+                                                 (assoc e :lives (/ (:max-lives e) 2)) e)) es)))
+        after   (tick-world wounded "" 0.0 no-edges)]
+    (is (= 2 (:boss-phase after)))))
+
+(defn- boss-world-with-lives [world lives]
+  (update world :enemies
+          (fn [es] (mapv (fn [e] (if (= :cyber (:type e)) (assoc e :lives lives) e)) es))))
+
+(deftest test-boss-phase-uses-scaled-starting-health-and-changes-once
+  (foreach [difficulty [:easy :normal :nightmare]]
+    (rng/seed! 7)
+    (let [world   (build-world 10 10 0 difficulty)
+          boss    (first (filter (fn [e] (= :cyber (:type e))) (:enemies world)))
+          hp      (:max-lives boss)
+          above   (tick-world (boss-world-with-lives world (+ (/ hp 2) 1)) "" 0.0 no-edges)
+          at-half (tick-world (boss-world-with-lives world (/ hp 2)) "" 0.0 no-edges)
+          below   (tick-world (boss-world-with-lives world 1) "" 0.0 no-edges)
+          again   (tick-world at-half "" 0.0 no-edges)]
+      (is (= 1 (:boss-phase world)))
+      (is (= 1 (:boss-phase above)))
+      (is (= 2 (:boss-phase at-half)))
+      (is (= 2 (:boss-phase below)))
+      (is (= 2 (:boss-phase again)))
+      (foreach [[x y] [[7 8] [8 8] [11 8] [12 8]]]
+        (is (= cell-wall (get-in (:grid above) [y x])))
+        (is (= cell-floor (get-in (:grid at-half) [y x])))
+        (is (= cell-floor (php/aget (php/aget (:pgrid at-half) y) x)))
+        (is (= cell-floor (get-in (:grid again) [y x]))))
+      (is (str/contains? (:msg-text (frame-stats at-half 60 16.0)) "PHASE TWO"))
+      (is (str/contains? (:msg-text (frame-stats again 60 16.0)) "PHASE TWO")))))
+
+(deftest test-boss-phase-works-with-either-switch-state-and-keeps-secrets
+  (rng/seed! 7)
+  (let [world    (build-world 10 10)
+        switches (:switches world)
+        toggled  (assoc world :grid (reduce (fn [g [x y]] (toggle-switch g switches x y))
+                                            (:grid world) [[3 14] [16 14]]))]
+    (foreach [arena [world toggled]]
+      (let [boss    (first (filter (fn [e] (= :cyber (:type e))) (:enemies arena)))
+            shifted (tick-world (boss-world-with-lives arena (/ (:max-lives boss) 2)) "" 0.0 no-edges)]
+        (is (= 2 (:boss-phase shifted)))
+        (foreach [[x y] [[7 9] [12 9]]]
+          (is (= cell-secret (get-in (:grid shifted) [y x]))))
+        (foreach [[x y] [[7 10] [12 10]]]
+          (is (= (get-in (:grid arena) [y x]) (get-in (:grid shifted) [y x]))))))))
+
+(deftest test-completed-boss-does-not-trigger-the-half-health-phase
+  (rng/seed! 7)
+  (let [world     (build-world 10 10)
+        dead      (update world :enemies
+                          (fn [es] (mapv (fn [e] (if (= :cyber (:type e))
+                                                   (assoc e :lives 0 :alive false) e)) es)))
+        completed (assoc dead :held-keys #{:boss})
+        after     (tick-world completed "" 0.0 no-edges)
+        [x y]     (find-door-cell (:grid after))]
+    (is (= 1 (:boss-phase after)))
+    (is (passable? (:grid after) (:held-keys after) x y))
+    (is (nil? (:msg-text (frame-stats after 60 16.0))))))
+
+(deftest test-boss-crossing-threshold-in-a-shot-opens-the-arena
+  (rng/seed! 7)
+  (let [world (build-world 10 10)
+        boss  (assoc (new-enemy 10.5 14.5 50 :cyber) :lives 26)
+        ready (assoc (with-enemies world [boss]) :player (new-player 10.5 16.5 (/ (- 0 php/M_PI) 2.0)))
+        after (tick-world ready " " 0.0 (assoc no-edges :fire true))]
+    (is (= 25 (:lives (first (:enemies after)))))
+    (is (= 2 (:boss-phase after)))
+    (is (= cell-floor (get-in (:grid after) [8 7])))))
+
+(deftest test-lethal-boss-shot-completes-before-phase-change
+  (rng/seed! 7)
+  (let [world (build-world 10 10)
+        boss  (assoc (new-enemy 10.5 14.5 50 :cyber) :lives 1)
+        ready (assoc (with-enemies world [boss]) :player (new-player 10.5 16.5 (/ (- 0 php/M_PI) 2.0)))
+        after (tick-world ready " " 0.0 (assoc no-edges :fire true))
+        [x y] (find-door-cell (:grid after))]
+    (is (contains? (:held-keys after) :boss))
+    (is (= 1 (:boss-phase after)))
+    (is (= cell-wall (get-in (:grid after) [8 7])))
+    (is (passable? (:grid after) (:held-keys after) x y))))
+
+(deftest test-boss-phase-opens-continuous-side-routes
+  (rng/seed! 7)
+  (let [world   (build-world 10 10)
+        shifted (advance-boss-phase (boss-world-with-lives world 1))
+        grid    (:grid shifted)]
+    (foreach [x [6 7 8 9 10 11 12 13]]
+      (is (= cell-floor (get-in grid [8 x]))))))
+
+(deftest test-final-switch-and-secret-remain-usable-after-phase-change
+  (rng/seed! 7)
+  (let [world         (advance-boss-phase (boss-world-with-lives (build-world 10 10) 1))
+        at-switch     (assoc world :player (new-player 3.5 15.5 (/ (- 0 php/M_PI) 2.0)))
+        switched      (tick-world at-switch "f" 0.0 (assoc no-edges :action true))
+        switched-back (tick-world switched "f" 0.0 (assoc no-edges :action true))
+        at-secret     (assoc switched-back :player (new-player 6.5 9.5 0.0))
+        opened        (tick-world at-secret "f" 0.0 (assoc no-edges :action true))
+        again         (tick-world opened "f" 0.0 (assoc no-edges :action true))]
+    (is (not= (get-in (:grid world) [10 7]) (get-in (:grid switched) [10 7])))
+    (is (= (get-in (:grid world) [10 7]) (get-in (:grid switched-back) [10 7])))
+    (is (= 1 (:secrets-found opened)))
+    (is (= 1 (:secrets-found again)))
+    (is (= cell-floor (get-in (:grid opened) [9 7])))
+    (foreach [[x y] [[7 8] [8 8] [11 8] [12 8]]]
+      (is (= cell-floor (get-in (:grid again) [y x]))))))

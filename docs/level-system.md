@@ -59,6 +59,10 @@ The player faces north from `[22.5 20.5]`. The blue gate occupies one of three w
 
 Either wing leads to the blue key in the north court at `[22.5 6.5]`. Press F at the switch at `[24 12]` to open a passage beside the gate. The secret at `[12 19]` holds a reward. Both are optional. The gate always needs the key.
 
+### Final arena
+
+The final arena starts in phase one. When the living cyberdemon reaches half its difficulty-scaled starting health, the game opens two side passages through the central cover and shows a steady phase-two cue. The two switches and secrets remain independent of those passages. Killing the boss still opens the exit, and a killing blow that skips the threshold ends the encounter without starting phase two.
+
 ### Secrets
 
 Level 9 starts facing north. Crossing the posts starts two 2.5 second warnings. The west passage closes first, then the east. Backtracking or blocking a passage delays it. The centre aisle leads to one of three north exits.
@@ -85,6 +89,7 @@ Optional:
 | Field | Meaning |
 |---|---|
 | `:layout`      | Hand-authored ASCII grid (vector of strings); bypasses `random-grid` |
+| `:phase-openings` | Wall cells opened at half the living final boss's starting health. |
 | `:lamps` | Fixed light sources at `[x y]` cells. The labyrinth and final arena use them. |
 | `:spawn-angle` | Initial direction in radians. Defaults to a random heading before the L1 opening check |
 | `:enemy-min-dist` | Minimum enemy spawn distance from the player in tiles. Defaults to 3 |

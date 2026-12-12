@@ -1,6 +1,6 @@
 # High scores
 
-Each difficulty has its own campaign records. Start at level 1 without assists to qualify. A death can update best kills and deepest level. Only a victory can set the fastest time.
+Each difficulty has its own campaign records. Start at level 1 without assists to qualify. A death can update best kills and deepest level. Only a victory can set the fastest full-run time.
 
 A late start, a retry on a later level, a successful quick-load, `--god`, `--armory` or `--full-map` makes the run practice. Practice, demo playback and the showcase leave the score file untouched. A failed load preserves eligibility. A new attempt at level 1 with the starting loadout can qualify again under the same options.
 
@@ -24,6 +24,12 @@ The result uses the difficulty of the level you finished. If a quick-load change
 `update-scores! difficulty kills level survived-s victory?` reads all records. A nil difficulty skips the write. Otherwise `merge-run` updates just the selected difficulty. The end screen shows that difficulty's bests and labels older scores as legacy.
 
 A missing or malformed file starts with no records. A failed write leaves the game playable. The game checks `scores-write-failed?` on exit and reports the failure.
+
+## Level times
+
+Each eligible door crossing compares the active level clock with the previous best before saving. `level-times` stores integer milliseconds by difficulty and completed level. Zero is a valid time. Missing entries mean there is no previous clear. The comparison uses the same eligibility rules as campaign records and remains visible on the final victory screen.
+
+A failed write leaves the old file intact and produces a warning when the game closes.
 
 ## Run summary + grade (end screen)
 

@@ -77,6 +77,8 @@ Pistol, chaingun, chainsaw and incinerator auto-fire while held; the rest fire o
 
 The result shows **Campaign** or **Practice** and the difficulty. Start at level 1 without assists to set [campaign records](scores.md). Loading a save or retrying a later level makes the run practice. Old scores appear under **Legacy bests**.
 
+Each campaign clear shows the level time and either `First clear` or the previous best and the difference. A negative difference means you were faster. The timer stops during pause, help and intermission. Level 10 appears on the victory screen.
+
 Death and victory show kills, time, accuracy (connecting pulls / pulls), secrets, damage taken, kills per weapon, persisted bests, and a rank S-D from `0.7*accuracy + 0.3*secrets` ([scores.md](scores.md#run-summary--grade-end-screen)).
 
 `r` restarts on a fresh map, `R` on the same map. After a death both re-enter that level with the weapons and backpack you entered it with, fresh ammo and full health. After a victory both start at L1.

@@ -24,6 +24,22 @@
             {} difficulty-choices)
     {}))
 
+(defn- read-level-times [data]
+  (if (php/is_array data)
+    (reduce (fn [times difficulty]
+              (let [levels (php/aget data (name difficulty))
+                    valid  (if (php/is_array levels)
+                             (reduce (fn [out level]
+                                       (let [value (php/aget levels (str level))]
+                                         (if (and (php/is_numeric value) (php/>= value 0))
+                                           (assoc out level (php/intval value))
+                                           out)))
+                                     {} (range 1 11))
+                             {})]
+                (if (empty? valid) times (assoc times difficulty valid))))
+            {} difficulty-choices)
+    {}))
+
 (defn load-scores
   "Read campaign bests by difficulty. Old flat files have no known difficulty."
   []
@@ -33,8 +49,10 @@
     (cond
       (not (php/is_array data))                                                        empty-book
       (php/array_key_exists "campaigns" data)
-      {:campaigns (read-campaigns (php/aget data "campaigns"))
-       :legacy (read-bests (php/aget data "legacy"))}
+      (let [book  {:campaigns (read-campaigns (php/aget data "campaigns"))
+                   :legacy (read-bests (php/aget data "legacy"))}
+            times (read-level-times (php/aget data "level-times"))]
+        (if (empty? times) book (assoc book :level-times times)))
       (some (fn [field] (php/array_key_exists (name field) data)) (keys empty-scores))
       (assoc empty-book :legacy (read-bests data))
       :else                                                                            empty-book)))
@@ -42,13 +60,29 @@
 (def- write-failed (atom false))
 
 (defn scores-write-failed?
-  "True when the last scores write could not reach the file."
+  "True when a scores write failed during this session."
   []
   @write-failed)
 
 (defn- write-scores! [book]
-  (reset! write-failed
-          (php/=== false (php/file_put_contents (scores-path) (php/json_encode (phel->php book))))))
+  (let [path     (scores-path)
+        tmp      (php/tempnam (php/dirname path) ".phel-doom-scores-")
+        json     (php/json_encode (phel->php book))
+        written? (and tmp json
+                      (php/=== (php/strlen json) (php/file_put_contents tmp json))
+                      (php/rename tmp path))]
+    (when (and tmp (php/is_file tmp)) (php/unlink tmp))
+    (when-not written? (reset! write-failed true))
+    written?))
+
+(defn update-level-time! [difficulty level elapsed-ms]
+  (when (some? difficulty)
+    (let [book     (load-scores)
+          previous (get-in book [:level-times difficulty level])
+          result   {:level level :elapsed-ms elapsed-ms :previous-ms previous}]
+      (when (or (nil? previous) (< elapsed-ms previous))
+        (write-scores! (assoc-in book [:level-times difficulty level] elapsed-ms)))
+      result)))
 
 (defn merge-run
   "Pure merge: fold a finished run's stats (kills, level, survived-s,

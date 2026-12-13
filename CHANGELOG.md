@@ -52,6 +52,8 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Fixed
 
+- The Docker image includes PHP 8.6 with `mbstring` for opening banners. `make docker-test` runs as a regular user with a UTF-8 locale and a writable cache.
+
 - Keep walls, floors and exits distinct on the Linux console and support mouse look with gpm.
 - Show which way to turn for the key, boss or exit, even without colour.
 - Show keyboard controls when the mouse is off or unavailable.

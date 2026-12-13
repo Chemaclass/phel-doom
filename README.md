@@ -25,7 +25,7 @@ make install   # or: composer install
 make play      # or: composer play
 ```
 
-The Docker image includes PHP 8.5, Composer, and the dependencies:
+The Docker image includes PHP 8.6, Composer, and the dependencies:
 
 ```bash
 make docker-build   # build image (tag: DOCKER_IMG=mytag)

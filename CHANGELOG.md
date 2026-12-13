@@ -14,7 +14,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 #### New ways to play
 
 - Press `D` on the title screen or use `--daily` for a shared offline challenge with a separate local best.
-- Press `E` or use `--endless` to survive courtyard waves and track your best per difficulty.
+- Press `E` on the title screen or use `--endless` to survive courtyard waves and track your best per difficulty.
 - Copy the code from the info screen to share or replay a campaign layout with `--seed`.
 
 #### Local maps

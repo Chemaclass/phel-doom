@@ -55,9 +55,9 @@ tools/frame-shot.sh tools/shots/showcase.phel /tmp/showcase.png
 
 A dotted teal outline around the gun is the `:steel` floor theme showing through the sprite's transparent gaps. Some fonts render keycard glyphs as boxes; use the **HUD glyphs** setting to change them.
 
-## AI agent config (generated, not committed)
+## Agent instructions
 
-- `.claude/` and root `AGENTS.md` come from [agnostic-ai](https://github.com/Chemaclass/agnostic-ai). The source of truth is `.agnostic-ai/`.
+- Fresh clones include `.claude/CLAUDE.md`, `.claude/rules/` and the root and nested `AGENTS.md` files. Settings, hooks, skills and agent definitions stay local.
 - `.agents/` and the phel-lang skill source come from `tools/install-phel-agents.sh`, run by `composer install` (see [tools/README.md](../tools/README.md#agent-setup)).
 
 To get the Claude Code or Codex config locally:
@@ -67,7 +67,7 @@ brew install Chemaclass/tap/agnostic-ai   # needs >= 0.102.0
 agnostic-ai sync                          # rebuild .claude/ + AGENTS.md
 ```
 
-Older agnostic-ai versions leak files and can delete other targets' output. To change agent behaviour, edit `.agnostic-ai/` and re-run `agnostic-ai sync`. `agnostic-ai sync --check` reports drift. None of this is needed to build or play.
+Edit the sources in `.agnostic-ai/`, run [agnostic-ai](https://github.com/Chemaclass/agnostic-ai) with `agnostic-ai sync` and commit the updated instructions. CI repeats the sync and fails if the working tree changes. Building and playing need no agent setup.
 
 ## Test conventions
 

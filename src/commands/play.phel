@@ -31,7 +31,7 @@
                                           render-start-menu render-awards! render-milestones! render-settings!
                                           render-custom-screen render-endless-screen render-death-screen render-victory-screen
                                           render-intermission-screen])
-  (:require phel-doom.io.input    :refer [init-input! restore! sync-gpm! drain-keys rearm-mouse! terminal-program terminal-type linux-console? start-menu-notice mouse-usable? install-signal-handlers! install-resize-handler! resized? resize-armed? interrupted?]))
+  (:require phel-doom.io.input    :refer [term-size init-input! restore! sync-gpm! drain-keys rearm-mouse! terminal-program terminal-type linux-console? start-menu-notice mouse-usable? install-signal-handlers! install-resize-handler! resized? resize-armed? interrupted?]))
 
 ;; ---------------------------------------------------------------------
 ;; The play subcommand wires together:
@@ -60,24 +60,6 @@
 ;; =====================================================================
 ;; § Terminal IO helpers
 ;; =====================================================================
-
-(def default-term-size
-  "Fallback [rows cols] when stty isn't available (CI, piped input)."
-  [24 80])
-
-(defn- parse-stty-line [line]
-  (if (or (nil? line) (= line ""))
-    nil
-    (let [parts (php/explode " " line)]
-      [(php/intval (php/aget parts 0))
-       (php/intval (php/aget parts 1))])))
-
-(defn- term-size
-  "Current terminal [rows cols]. Falls back when stty can't answer."
-  []
-  (let [out (php/array)]
-    (php/exec "stty size 2>/dev/null" out)
-    (or (parse-stty-line (php/aget out 0)) default-term-size)))
 
 (def resize-poll-frames
   "How often the loops re-sample `term-size`. Each sample forks + execs
@@ -1816,7 +1798,7 @@
     -1
     (php/max 0 (php/intval raw))))
 
-(defn- teardown!
+(defn teardown!
   "Give the terminal and the OS back: stop the music process, drop any
    demo session, and restore cooked mode / the main screen / the cursor.
    Both session entry points run this from a `finally`, so it must stay
@@ -1865,6 +1847,13 @@
       (if (or (= action :restart) (= action :restart-same))
         (recur (if custom seed (rng/fresh-seed)) (load-settings))
         (do (music/stop-music!) (clear-screen) action)))))
+
+(defn playtest! [parsed]
+  (let [settings (load-settings)]
+    (apply-audio-settings! settings)
+    (try
+      (run-standalone parsed settings (:difficulty settings) (rng/fresh-seed) false false false -1 -1)
+      (finally (music/stop-music!) (stop-sfx!)))))
 
 (defn- run-play [ctx]
   (let [diff-raw    (cli/opt ctx "difficulty")

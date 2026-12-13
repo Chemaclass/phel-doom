@@ -1,0 +1,51 @@
+(ns phel-doom.io.render.editor)
+
+(defn- safe-text [text]
+  (php/preg_replace "/[^ -~]/" "?" (or text "")))
+
+(defn- clipped [text width]
+  (php/substr (safe-text text) 0 width))
+
+(defn- grid-line [draft y left width]
+  (let [row   (get (:rows draft) y "")
+        label (php/sprintf "%3d " (+ y 1))
+        line  (loop [x left parts ""]
+                (if (>= x (php/min (php/strlen row) (+ left width)))
+                  parts
+                  (let [cell      (safe-text (php/substr row x 1))
+                        selected? (and (= x (:x draft)) (= y (:y draft)))
+                        invalid?  (= [x y] (:invalid draft))
+                        colour    (cond selected? "\e[7m" invalid? "\e[41;97m" :else "")]
+                    (recur (+ x 1) (str parts colour cell (when (or selected? invalid?) "\e[0m"))))))]
+    (str label line)))
+
+(defn editor-frame [draft cols rows]
+  (let [width  (php/max 0 (- cols 1))
+        height (php/max 1 (- rows 1))
+        grid   (:rows draft)
+        map-w  (if (seq grid) (php/strlen (first grid)) 0)
+        map-h  (count grid)
+        view-w (php/max 1 (- width 4))
+        view-h (php/max 0 (- height 6))
+        left   (php/max 0 (php/min (- map-w view-w) (- (:x draft) (php/intdiv view-w 2))))
+        top    (php/max 0 (php/min (- map-h view-h) (- (:y draft) (php/intdiv (php/max 1 view-h) 2))))
+        head   [(clipped (if (and (:confirm? draft) (or (< rows 8) (< cols 32)))
+                           "Y/N discard changes?"
+                           (str "MAP EDITOR" (when (:dirty? draft) " *"))) width)
+                (clipped (str "X " (+ (:x draft) 1) "  Y " (+ (:y draft) 1) "   " map-w " x " map-h) width)]
+        lines  (loop [n 0 result head]
+                 (if (>= n view-h)
+                   result
+                   (let [y (+ top n)]
+                     (recur (+ n 1) (conj result (if (< y map-h) (grid-line draft y left (php/max 0 (- width 4))) ""))))))
+        footer [(clipped "Arrows move  # wall  . floor  @ start  D exit  S secret" width)
+                (clipped "Space erase  U undo  W save  P test  Q quit  [ ] width  - + height" width)
+                (clipped (if (:confirm? draft) "Discard changes? Y yes / N no" (:message draft)) width)
+                ""]]
+    (loop [n 0 result "\e[H\e[0m" all (concat lines footer)]
+      (if (or (>= n height) (empty? all))
+        (str result "\e[0m")
+        (recur (+ n 1) (str result (when (> n 0) "\r\n") (first all) "\e[K") (rest all))))))
+
+(defn render-editor! [draft cols rows]
+  (print (editor-frame draft cols rows)))

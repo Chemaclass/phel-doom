@@ -1,0 +1,92 @@
+(ns phel-doom.core.editor
+  (:require phel-doom.core.map :refer [parse-custom-map]))
+
+(def- default-map "#########\n#@.....D#\n#.......#\n#.......#\n#########\n")
+
+(defn new-draft [text]
+  (let [source (or text default-map)
+        normal (php/str_replace "\r\n" "\n" source)
+        body   (php/rtrim normal "\n")
+        rows   (vec (php/explode "\n" body))
+        width  (php/strlen (first rows))]
+    (cond
+      (not (= 1 (php/preg_match "/\\A[#.@DS\\n]+\\z/D" body)))               {:error "Map contains an unsupported character"}
+      (or (< (count rows) 5) (> (count rows) 128) (< width 5) (> width 128)) {:error "Map dimensions must be between 5 and 128 cells"}
+      (not (every? (fn [row] (= width (php/strlen row))) rows))              {:error "Map rows must have equal width"}
+      :else                                                                  {:rows rows :x 0 :y 0 :dirty? false :saved-rows rows :history [] :confirm? false :message nil :invalid nil :effect nil})))
+
+(defn draft-text [draft]
+  (str (php/implode "\n" (phel->php (:rows draft))) "\n"))
+
+(defn saved [draft]
+  (assoc draft :saved-rows (:rows draft) :dirty? false :effect nil :message "Saved" :invalid nil))
+
+(defn- paint [draft character]
+  (let [rows        (:rows draft)
+        rows'       (if (or (= character "@") (= character "D"))
+                      (mapv (fn [line] (php/str_replace character "." line)) rows)
+                      rows)
+        x           (:x draft)
+        y           (:y draft)
+        row         (get rows' y)
+        replacement (str (php/substr row 0 x) character (php/substr row (+ x 1)))
+        result      (assoc rows' y replacement)]
+    (if (= result rows)
+      draft
+      (assoc draft :rows result :history [rows]
+             :dirty? (not= result (:saved-rows draft)) :invalid nil :message nil))))
+
+(defn- validate-draft [draft effect]
+  (let [result (parse-custom-map (draft-text draft))]
+    (if (:error result)
+      (assoc draft :effect nil :message (:error result) :invalid (:invalid result) :parsed nil)
+      (assoc draft :effect effect :message nil :invalid nil :parsed (when (= effect :test) result)))))
+
+(defn- resize [draft axis grow?]
+  (let [rows (:rows draft)
+        w    (php/strlen (first rows))
+        h    (count rows)
+        size (if (= axis :width) w h)]
+    (if (or (and grow? (>= size 128)) (and (not grow?) (<= size 5)))
+      draft
+      (let [result (if (= axis :width)
+                     (mapv (fn [row]
+                             (if grow?
+                               (str (php/substr row 0 (- w 1)) "#" (php/substr row -1))
+                               (str (php/substr row 0 (- w 2)) (php/substr row -1)))) rows)
+                     (if grow?
+                       (vec (concat (take (- h 1) rows) [(php/str_repeat "#" w) (last rows)]))
+                       (vec (concat (take (- h 2) rows) [(last rows)]))))]
+        (assoc draft :rows result :history [rows]
+               :x (min (:x draft) (- (php/strlen (first result)) 1))
+               :y (min (:y draft) (- (count result) 1))
+               :dirty? (not= result (:saved-rows draft)) :message nil :invalid nil)))))
+
+(defn step [draft intent]
+  (let [d (assoc draft :effect nil)]
+    (if (:confirm? d)
+      (cond
+        (= intent :confirm) (assoc d :effect :quit :confirm? false)
+        (= intent :cancel)  (assoc d :confirm? false :message nil)
+        :else               d)
+      (cond
+        (= intent :left)          (assoc d :x (max 0 (- (:x d) 1)))
+        (= intent :right)         (assoc d :x (min (- (php/strlen (first (:rows d))) 1) (+ (:x d) 1)))
+        (= intent :up)            (assoc d :y (max 0 (- (:y d) 1)))
+        (= intent :down)          (assoc d :y (min (- (count (:rows d)) 1) (+ (:y d) 1)))
+        (= intent :wall)          (paint d "#")
+        (= intent :floor)         (paint d ".")
+        (= intent :start)         (paint d "@")
+        (= intent :door)          (paint d "D")
+        (= intent :secret)        (paint d "S")
+        (= intent :grow-width)    (resize d :width true)
+        (= intent :shrink-width)  (resize d :width false)
+        (= intent :grow-height)   (resize d :height true)
+        (= intent :shrink-height) (resize d :height false)
+        (= intent :undo)          (if (empty? (:history d)) d
+                                      (let [rows (peek (:history d))]
+                                        (assoc d :rows rows :history [] :x (min (:x d) (- (php/strlen (first rows)) 1)) :y (min (:y d) (- (count rows) 1)) :dirty? (not= rows (:saved-rows d)) :message nil :invalid nil)))
+        (= intent :save)          (validate-draft d :save)
+        (= intent :test)          (validate-draft d :test)
+        (= intent :quit)          (if (:dirty? d) (assoc d :confirm? true :message "Discard unsaved changes? Y/N") (assoc d :effect :quit))
+        :else                     d))))

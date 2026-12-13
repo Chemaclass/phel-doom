@@ -974,3 +974,34 @@
    ;; (file IO), not tick-world, so the pure tick stays effect-free.
    :save           (and (:f5 now) (not (:f5 prev)))
    :load           (and (:f9 now) (not (:f9 prev)))})
+
+(defn- editor-escape [token mapping]
+  (let [parts      (php/array)
+        arrows     {"A" :up "B" :down "C" :right "D" :left}
+        directions {57352 :up 57350 :down 57349 :right 57351 :left}]
+    (cond
+      (= 1 (php/preg_match "/\\A\\x1b(?:\\[(?:1(?:;[0-9]+(?::[12])?)?)?|O)([ABCD])\\z/" token parts))
+      (get arrows (php/aget parts 1))
+
+      (= 1 (php/preg_match "/\\A\\x1b\\[([0-9]+)(?:;[0-9]+(?::([123]))?)?u\\z/" token parts))
+      (let [code  (php/intval (php/aget parts 1))
+            event (php/aget parts 2)]
+        (when (not= event "3")
+          (or (get directions code) (when (and (>= code 32) (< code 127)) (get mapping (php/chr code))))))
+      :else                                                                                           nil)))
+
+(defn editor-keys [pressed]
+  (let [mapping {"#" :wall "." :floor " " :floor "@" :start "D" :door "d" :door
+                 "S" :secret "s" :secret "u" :undo "U" :undo "w" :save "W" :save
+                 "p" :test "P" :test "q" :quit "Q" :quit "y" :confirm "Y" :confirm
+                 "n" :cancel "N" :cancel "]" :grow-width "[" :shrink-width "+" :grow-height "-" :shrink-height}]
+    (loop [offset 0 result []]
+      (if (>= offset (php/strlen pressed)) result
+          (let [remaining (php/substr pressed offset)
+                escape?   (= "\e" (php/substr remaining 0 1))
+                parts     (php/array)
+                found     (and escape? (= 1 (php/preg_match "/\\A\\x1b(?:\\[[0-?]*[ -\\/]*[@-~]|O[@-~])/" remaining parts)))
+                token     (if found (php/aget parts 0) (php/substr remaining 0 1))
+                action    (if escape? (when found (editor-escape token mapping)) (get mapping token))
+                length    (if (and escape? (not found)) (php/strlen remaining) (php/strlen token))]
+            (recur (+ offset length) (if action (conj result action) result)))))))

@@ -1,0 +1,40 @@
+(ns phel-doom-tests.io.editor-render-test
+  (:require phel.test :refer [deftest is])
+  (:require phel-doom.io.render.editor :refer [editor-frame])
+  (:require phel.string :as str))
+
+(def- room {:rows ["#########" "#@.....D#" "#.......#" "#########"]
+            :x 1 :y 1 :dirty? true :message "Draft ready"})
+
+(defn- plain [text] (php/preg_replace "/\\x1b\\[[0-9;?]*[A-Za-z]/" "" text))
+
+(deftest editor-shows-grid-coordinates-and-tools
+  (let [frame (editor-frame room 80 24)
+        text  (plain frame)]
+    (is (str/contains? text "MAP EDITOR *"))
+    (is (str/contains? text "X 2  Y 2"))
+    (is (str/contains? text "#@.....D#"))
+    (is (str/contains? text "W save"))
+    (is (str/contains? text "P test"))
+    (is (str/contains? frame "\e[7m@\e[0m"))))
+
+(deftest editor-clips-on-resize-and-keeps-the-cursor-visible
+  (let [wide (assoc room :rows [(php/str_repeat "." 128)] :x 127 :y 0)]
+    (foreach [[cols rows] [[80 24] [26 12] [8 4] [1 1]]]
+      (let [frame (editor-frame wide cols rows)
+            lines (php/explode "\r\n" (plain frame))]
+        (is (<= (php/count lines) (php/max 1 (- rows 1))))
+        (foreach [line lines] (is (<= (php/strlen line) (php/max 0 (- cols 1)))))
+        (when (> rows 7) (is (str/contains? frame "\e[7m.\e[0m")))))))
+
+(deftest editor-shows-discard-and-invalid-cell-feedback
+  (is (str/contains? (plain (editor-frame (assoc room :confirm? true) 80 24)) "Discard changes? Y yes / N no"))
+  (is (str/contains? (editor-frame (assoc room :invalid [2 1]) 80 24) "\e[41;97m.\e[0m")))
+
+(deftest editor-sanitizes-feedback-and-grid-bytes
+  (let [text (plain (editor-frame (assoc room :message "bad\e[2J\nname" :rows ["@\e#"]) 80 24))]
+    (is (not (str/contains? text "\e")))
+    (is (not (str/contains? text "\nname")))))
+
+(deftest editor-keeps-the-quit-choice-on-a-tiny-screen
+  (is (str/contains? (plain (editor-frame (assoc room :confirm? true) 8 4)) "Y/N")))

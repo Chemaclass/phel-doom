@@ -10,6 +10,16 @@ Use `#` for walls and `.` for floor. Enclose all four edges with walls. Add exac
 
 The player faces east. The game keeps the walls and exit where you put them. It places up to the opening level's difficulty-adjusted number of imps on reachable floor at least three cells from the start. In a small room there may be none.
 
+## Edit a room
+
+Run `composer dev -- edit courtyard.map` to open the example. Choose a new filename to start with an enclosed 9 by 5 room. The editor creates the file when you save.
+
+Use the arrows to move and type a map symbol to paint. Placing `@` or `D` moves the existing marker. Space erases a cell to floor. Change width with `[` and `]` or height with `-` and `+`. The editor inserts or removes cells just inside the right or bottom edge. Press `U` to undo the last change.
+
+Press `W` to save or `P` to play the draft. Both check the room first. Fix the marked cell or follow the error message. Quit the playtest to return to the same draft and cursor. An asterisk marks unsaved edits. Press `Q` to leave, then `Y` to discard edits or `N` to keep editing.
+
+The editor reads regular local files. It writes the full grid with LF line endings to a temporary file in the same directory before replacing the original. If the write fails, the draft stays open.
+
 ## Cells
 
 A grid is a vector of integer rows. Use the named constants rather than raw literals.

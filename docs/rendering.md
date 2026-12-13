@@ -6,6 +6,7 @@ Callers require the facade `phel-doom.io.render` (`src/io/render.phel`), not a s
 
 | Namespace | File | Responsibility |
 |-----------|------|----------------|
+| `...render.editor` | `editor.phel` | Scroll the room around the cursor and mark invalid cells. |
 | `...render.buffer` | `buffer.phel` | Hot-loop php-array macros (`buf-mk` / `buf-set` / `buf-get` / `buf-push`). |
 | `...render.palette` | `palette.phel` | Colour and glyph constants, shade tables, `nearest-256`, colorblind markers, floor tints and wall patterns. |
 | `...render.frame-math` | `frame_math.phel` | Fog LUTs, gradients, half-block and quadrant cell caches, enemy projection, visibility tests. |

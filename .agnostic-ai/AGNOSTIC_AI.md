@@ -48,7 +48,7 @@ Project skills are authoritative for their topic: load one before guessing. Hand
 ::target codex
 ## Codex
 
-- Review and trust the project hooks in `/hooks` before they run.
+- Review and trust the project hooks in `.agnostic-ai/hooks/` and `.githooks/` before they run.
 - Codex 0.155+ inherits the parent sandbox, so `readonly: true` does not enforce a read-only reviewer; use a read-only parent session when you need that.
 - Path rules (Phel, macros, game loop, IO layers, tests) live in the nested `AGENTS.md` of `src/`, `tests/` and `tools/`, which Codex loads only when the session starts there. From the root, read that folder's `AGENTS.md` before editing under it.
 ::end

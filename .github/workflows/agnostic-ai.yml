@@ -1,0 +1,67 @@
+name: agnostic-ai
+
+on:
+  pull_request:
+    paths:
+      - '.agnostic-ai/**'
+      - 'agnostic-ai.yaml'
+      - '.github/workflows/agnostic-ai.yml'
+      - '.gitignore'
+      - '.worktreeinclude'
+      - '**/AGENTS.md'
+      - '.claude/**'
+  push:
+    branches: [ main ]
+    paths:
+      - '.agnostic-ai/**'
+      - 'agnostic-ai.yaml'
+      - '.github/workflows/agnostic-ai.yml'
+      - '.gitignore'
+      - '.worktreeinclude'
+      - '**/AGENTS.md'
+      - '.claude/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agnostic-ai-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  sync-check:
+    name: Sync drift check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install agnostic-ai
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          version="v0.102.0"
+          curl -sSfL -o agnostic-ai.tar.gz \
+            "https://github.com/Chemaclass/agnostic-ai/releases/download/${version}/agnostic-ai_linux_amd64.tar.gz"
+          echo "d8245a3e6208aff8a4d3890ecf4c6b573ada17eb007454761c90ac9b14bdce87  agnostic-ai.tar.gz" | sha256sum -c -
+          tar -xzf agnostic-ai.tar.gz agnostic-ai
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Validate specs
+        run: agnostic-ai validate
+
+      - name: Lint specs and instruction budgets
+        run: agnostic-ai lint --strict
+
+      - name: Sync (rewrite committed and ignored outputs)
+        run: agnostic-ai sync
+
+      - name: Check generated config drift
+        run: agnostic-ai sync --check
+
+      - name: Check committed instructions
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            echo "::error::Run agnostic-ai sync and commit the updated instructions."
+            exit 1
+          fi

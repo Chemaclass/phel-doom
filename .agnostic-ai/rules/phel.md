@@ -68,5 +68,5 @@ When a fractional value can reach the parameter, compare against float literals 
 
 ## Macros and formatting
 
-- Editing `defmacro` or a quasiquote: load [macro-hygiene.md](macro-hygiene.md) first.
+- Editing `defmacro` or a quasiquote: load `.agnostic-ai/rules/macro-hygiene.md` from the repository root first.
 - The `format-phel` after-edit hook runs `vendor/bin/phel format <file>`; do not run it by hand. Check only: `vendor/bin/phel format --dry-run <file>`. CI runs `composer format-check`.

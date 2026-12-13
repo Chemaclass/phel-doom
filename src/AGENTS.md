@@ -24,7 +24,7 @@ Read `docs/performance.md` before optimizing. Bench before claiming a win (`/per
 ##### State purity
 
 - `world` is an immutable map threaded through the loop. Never mutate it.
-- `core/` and `glue/`: no `php/print`, no `php/echo`, no global atom mutation, no `php/rand` (thread the RNG seed through `world`). Effects go in `src/io/` ([io-boundaries.md](io-boundaries.md)).
+- `core/` and `glue/`: no `php/print`, no `php/echo`, no global atom mutation, no `php/rand` (thread the RNG seed through `world`). Effects go in `src/io/` (see `.agnostic-ai/rules/io-boundaries.md` from the repository root).
 - Loop in `play.phel`: input, `tick-world` (pure), `cast-frame` (pure), `render!` (io). Each frame makes a new `world`; keep no back-references.
 
 ##### Tests
@@ -171,7 +171,7 @@ When a fractional value can reach the parameter, compare against float literals 
 
 ##### Macros and formatting
 
-- Editing `defmacro` or a quasiquote: load [macro-hygiene.md](macro-hygiene.md) first.
+- Editing `defmacro` or a quasiquote: load `.agnostic-ai/rules/macro-hygiene.md` from the repository root first.
 - The `format-phel` after-edit hook runs `vendor/bin/phel format <file>`; do not run it by hand. Check only: `vendor/bin/phel format --dry-run <file>`. CI runs `composer format-check`.
 
 

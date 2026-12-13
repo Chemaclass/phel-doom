@@ -1,7 +1,7 @@
 ---
 description: "Use to auto-fix, run the CI gates and commit with a conventional message"
 disable-model-invocation: true
-allowed-tools: "Read, Edit, Bash(composer *), Bash(vendor/bin/phel *), Bash(git *)"
+allowed-tools: "read, edit, shell(composer *), shell(vendor/bin/phel *), shell(git *)"
 x-claude:
   argument-hint: "[optional commit message]"
 ---

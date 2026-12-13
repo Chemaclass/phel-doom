@@ -1,7 +1,7 @@
 ---
 description: "Use to add to CHANGELOG.md Unreleased from recent commits or a manual entry"
 disable-model-invocation: true
-allowed-tools: "Read, Edit, Bash(git *)"
+allowed-tools: "read, edit, shell(git *)"
 x-claude:
   argument-hint: "[entry text]"
 ---

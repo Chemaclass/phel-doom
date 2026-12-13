@@ -1,7 +1,7 @@
 ---
 description: "Use to cut a release via tools/release.sh and verify the published phar and GitHub release"
 disable-model-invocation: true
-allowed-tools: "Read, Bash(./tools/release.sh *), Bash(git *), Bash(gh *), Bash(composer *), Bash(shasum *)"
+allowed-tools: "read, shell(./tools/release.sh *), shell(git *), shell(gh *), shell(composer *), shell(shasum *)"
 x-claude:
   argument-hint: "[version] [--dry-run]"
 ---

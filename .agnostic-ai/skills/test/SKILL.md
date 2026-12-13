@@ -1,7 +1,7 @@
 ---
 description: "Use to run tests with smart scope filtering"
 disable-model-invocation: true
-allowed-tools: "Bash(composer *), Bash(vendor/bin/phel *), Bash(PHEL_DOOM_SILENT=1 vendor/bin/phel *)"
+allowed-tools: "shell(composer *), shell(vendor/bin/phel *), shell(PHEL_DOOM_SILENT=1 vendor/bin/phel *)"
 x-claude:
   argument-hint: "[scope-or-file]"
 ---

@@ -1,6 +1,6 @@
 ---
 description: "Use to measure cast/render cost before and after a hot-path change with the tests/bench harness"
-allowed-tools: "Read, Bash(vendor/bin/phel *), Bash(composer *), Bash(git *)"
+allowed-tools: "read, shell(vendor/bin/phel *), shell(composer *), shell(git *)"
 x-claude:
   argument-hint: "[baseline-ref] [candidate-ref]"
 ---

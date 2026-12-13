@@ -1,7 +1,7 @@
 ---
 description: "Use to auto-format Phel and lint"
 disable-model-invocation: true
-allowed-tools: "Read, Edit, Bash(composer *), Bash(vendor/bin/phel *)"
+allowed-tools: "read, edit, shell(composer *), shell(vendor/bin/phel *)"
 x-claude:
   argument-hint: "[file-path]"
 ---

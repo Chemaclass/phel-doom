@@ -1,6 +1,6 @@
 ---
 description: "Use to launch the game and smoke-test a change; required for io/ work"
-allowed-tools: "Bash(PHEL_DOOM_SILENT=1 composer play:*), Bash(PHEL_DOOM_SILENT=1 make play:*)"
+allowed-tools: "shell(PHEL_DOOM_SILENT=1 composer play:*), shell(PHEL_DOOM_SILENT=1 make play:*)"
 x-claude:
   argument-hint: "[check-list]"
 ---

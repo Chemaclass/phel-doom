@@ -41,10 +41,7 @@ clean: ## drop build artifacts and caches
 	rm -rf out .phel/cache
 
 # ---------------------------------------------------------------------
-# Docker — for hosts without PHP / Composer locally. The image
-# bundles PHP 8.5 CLI + Composer + project deps; targets here are
-# 1-line wrappers around `docker run --rm`. Host-PHP targets above
-# stay the inner-loop default — Docker per-command adds ~1s overhead.
+# Docker bundles PHP 8.6 CLI, Composer and project dependencies.
 # Pass DOCKER_IMG=... to point at a custom tag (defaults to phel-doom).
 # ---------------------------------------------------------------------
 
@@ -58,7 +55,8 @@ docker-play: ## play the game inside the container (raw TTY pass-through)
 	docker run --rm $(DOCKER_TTY) $(DOCKER_IMG)
 
 docker-test: ## run the phel test suite inside the container
-	docker run --rm -e PHEL_DOOM_SILENT=1 $(DOCKER_IMG) test
+	docker run --rm --user www-data --tmpfs /app/.phel:mode=1777 \
+		-e HOME=/tmp -e LANG=C.UTF-8 -e PHEL_DOOM_SILENT=1 $(DOCKER_IMG) test
 
 docker-shell: ## drop into a bash shell inside the container
 	docker run --rm $(DOCKER_TTY) --entrypoint bash $(DOCKER_IMG)

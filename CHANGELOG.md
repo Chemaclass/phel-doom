@@ -11,55 +11,57 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Added
 
-- Play a folder of maps in order with `play --pack=example/pack.json`. Retry any room without touching campaign progress.
-- Draw, resize and playtest a local room with `edit courtyard.map`. Press `W` to save it.
-- Follow a mysterious bell through ten short lines in the campaign's opening banners.
-- Read a sign and an abandoned terminal in the level 4 fortress.
-- Play a local ASCII room with `play --map=courtyard.map` and retry it without changing campaign saves or records.
-- Each level theme has its own wall pattern, from vented steel panels to cracked rock in the final arena.
+#### New ways to play
 
-- Hear a low hum in quiet steel rooms and a dripping sound in moss rooms.
+- Press `D` on the title screen or use `--daily` for a shared offline challenge with a separate local best.
+- Press `E` on the title screen or use `--endless` to survive courtyard waves and track your best per difficulty.
+- Copy the code from the info screen to share or replay a campaign layout with `--seed`.
 
-- Hear the soundtrack pick up during encounters and settle after five quiet seconds.
+#### Local maps
 
-- Watch for two closing passages in level 9. The centre route stays open.
+- Draw, resize and playtest a room with `edit courtyard.map`. Press `W` to save.
+- Play a single ASCII map with `play --map=courtyard.map` or an ordered pack with `play --pack=example/pack.json`. Retry the current room without changing campaign saves or records.
 
-- Open two routes through the final arena when the boss reaches half health.
+#### Campaign
 
-- Press `E` at the title or use `--endless` to survive waves in the courtyard and track a best per difficulty.
+- Every level hides an optional stash. Look for a break in the wall pattern and press `F`.
+- **Level 1.** Learn to move and turn at the checkpoint. The starting view turns away from nearby walls.
+- **Level 2.** Circle the depot shelves or cut across the aisles to the loading bay.
+- **Level 3.** Cross the open courtyard or use the outer walk for cover.
+- **Level 4.** The fortress has two routes to the blue key, a hidden reward and a shortcut back to the gate. Read the sign and abandoned terminal for clues.
+- **Level 5.** Press `F` to switch shutter bays or take the outer walkway to the red key. Restore both optional relays to open the armour alcove.
+- **Level 6.** The split pillar and recessed arch help you find both routes through each loop.
+- **Level 7.** Explore three ruined chambers and return with the yellow key through either west passage.
+- **Level 8.** Follow the cathedral's paired columns or take a side hall.
+- **Level 9.** Two passages close. The centre route stays open.
+- **Level 10.** Two routes open when the boss reaches half health. Turn on **Room light** to highlight the west pillar and switches.
 
-- Find an optional stash in every campaign level. Look for a shift in the wall pattern and press `F`.
-- Enable Room light to highlight the west pillar and switches in the final arena.
-- Explore three ruined chambers on level 7 and bring the yellow key back through either west passage.
-- Navigate level 6 by the split pillar and recessed arch. Each loop has two routes.
-- Follow the paired columns or take a side hall through the level 8 cathedral.
-- Cross the open courtyard on level 3 or take cover along the outer walk.
-- Press `D` on the title or use `--daily` for a shared offline challenge with a separate local best.
-- Circle the shelves in the level 2 storage depot or cross between aisles to reach the loading bay.
-- Learn movement and turning at the level 1 checkpoint and find an optional stash.
-- Continue a quick-save from the title with `C` and see its level, difficulty and date.
-- Earn three campaign milestones and check progress with `M` on the title screen.
-- Compare each level time with your previous best on the same difficulty.
-- Restore both optional relays on level 5 to open an armour alcove.
-- Press `F` at the level 5 control to switch shutter bays or follow the outer walkway to the red key.
-- Share a campaign layout with `--seed` and copy its code from the info screen.
-- Start level 1 facing open space when a nearby wall fills the view.
-- Give level 4 two routes to the blue key, a hidden reward and a shortcut back to the gate.
+#### Saves and progress
+
+- The title screen shows your quick-save's level, difficulty and date. Press `C` to resume.
+- Press `M` on the title screen to track three campaign milestones.
+- Compare level times with your best on the same difficulty.
+
+#### Story, scenery and sound
+
+- A mysterious bell links all ten levels, one line per opening banner.
+- Wall patterns vary by theme, from vented steel panels to cracked rock in the final arena.
+- Quiet steel rooms hum. Water drips in mossy rooms.
+- The music picks up during encounters and settles after five quiet seconds.
 
 ### Changed
 
-- Runs on Phel 1.0.0-rc3, with a distinct alias for the core settings namespace.
+- The game runs on Phel 1.0.0-rc3.
+- The Docker image uses PHP 8.6 with `mbstring` for opening banners.
 
 ### Fixed
 
-- The Docker image includes PHP 8.6 with `mbstring` for opening banners. `make docker-test` runs as a regular user with a UTF-8 locale and a writable cache.
-
-- Keep walls, floors and exits distinct on the Linux console and support mouse look with gpm.
-- Show which way to turn for the key, boss or exit, even without colour.
-- Show keyboard controls when the mouse is off or unavailable.
-- Keep campaign records by difficulty and exclude practice runs, loads and late retries.
-- Show all controls and the compass guide on a second help page at 80x24.
-- Improved the Linux console (`TERM=linux`): sub-pixel off and ASCII HUD glyphs by default, no unsupported escapes, and a start-menu note that mouse look is unavailable. The console has 16 colours, so the scene is coarse there.
+- Each difficulty has separate campaign records. Practice runs, loaded saves and late retries no longer count.
+- The compass shows which way to turn for the key, boss or exit, even without colour.
+- At 80x24, a second help page shows all controls and the compass guide. Keyboard controls stay visible when the mouse is off or unavailable.
+- The Linux console (`TERM=linux`) distinguishes walls, floors and exits in 16 colours. It skips unsupported escape sequences and defaults to ASCII HUD symbols with sub-pixel rendering off.
+- Linux console mouse look works with gpm. The title screen warns when mouse look is unavailable.
+- `make docker-test` runs as a regular user with a UTF-8 locale and a writable cache.
 
 ## [0.21.0] - 2026-10-26
 

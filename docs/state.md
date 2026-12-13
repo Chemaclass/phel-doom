@@ -209,6 +209,8 @@ Older saves without a phase keep their original arena and exit. After combat, `a
 
 A world with `:custom?` uses the selected map for one room. Its exit ends the run. The game skips campaign saves and records. Each imp shares a vector of `:respawn-cells` reachable from the start without crossing the exit. Initial placement checks distance from the start. Revivals check distance from the player's current position.
 
+A pack adds `:pack-name`, `:room` and `:room-count` to the current custom world. Room numbers start at one. An intermediate door returns `:next-room` to the standalone loop. The campaign level counter stays separate.
+
 ## Endless survival
 
 An `:endless` world begins with `:wave` 1, `:completed-waves` 0 and `:recovery` 0.0. Only a surviving player earns a clear. The last opponent starts three seconds of recovery, which pause and help freeze. The next wave replaces the roster and removes uncollected drops. A retry builds a fresh world. The campaign save slot is unavailable throughout the run.

@@ -1,5 +1,5 @@
 (ns phel-doom.io.map-file
-  (:require phel-doom.core.map :refer [parse-custom-map]))
+  (:require phel-doom.core.map :refer [parse-custom-map parse-pack-manifest]))
 
 ;; 128 rows with up to 128 cells and a CRLF each.
 (def- max-bytes 16640)
@@ -58,3 +58,22 @@
                   (not= 0 (bit-and 0222 (php/fileperms path)))))
          (replace-map! path text))
     (finally (php/restore_error_handler))))
+
+(defn read-pack [path]
+  (if (not (local-path? path))
+    {:error "Pack requires a local file path"}
+    (let [source   (map-source path)
+          manifest (if (:error source) source (parse-pack-manifest (:text source)))
+          base     (php/realpath (php/dirname path))]
+      (if (or (:error manifest) (not base))
+        {:error (str (or (:error manifest) "Cannot resolve pack directory") " in " (php/json_encode path (+ php/JSON_HEX_TAG php/JSON_INVALID_UTF8_SUBSTITUTE)))}
+        (loop [names (:maps manifest) rooms [] number 1]
+          (if (empty? names)
+            {:name (:name manifest) :maps rooms}
+            (let [filename (first names)
+                  resolved (php/realpath (str base php/DIRECTORY_SEPARATOR filename))
+                  within?  (and resolved (php/str_starts_with resolved (str (php/rtrim base php/DIRECTORY_SEPARATOR) php/DIRECTORY_SEPARATOR)))
+                  room     (if within? (read-map resolved) {:error "missing file or path outside pack"})]
+              (if (:error room)
+                {:error (str "Pack map " number " (" (php/json_encode filename (+ php/JSON_HEX_TAG php/JSON_INVALID_UTF8_SUBSTITUTE)) "): " (:error room))}
+                (recur (rest names) (conj rooms room) (+ number 1))))))))))

@@ -21,7 +21,7 @@
   (:require phel-doom.io.demo     :as demo)
   (:require phel-doom.demo.phases :as showcase)
   (:require phel-doom.core.rng    :as rng)
-  (:require phel-doom.core.level    :refer [advance-wave build-custom-world build-endless build-campaign-world config-for num-levels place-secret-reward supply-relays])
+  (:require phel-doom.core.level    :refer [advance-wave build-custom-world build-pack-room build-endless build-campaign-world config-for num-levels place-secret-reward supply-relays])
   (:require phel-doom.core.perf     :refer [target-frame-us cap-dims auto-pixel-scale auto-cal-frames])
   (:require phel-doom.core.version  :refer [version])
   (:require phel-doom.core.format   :refer [accuracy-pct run-grade])
@@ -698,6 +698,9 @@
      :paused      (:paused world)
      :level       (:level world)
      :custom?     (:custom? world)
+     :pack-name   (:pack-name world)
+     :room        (:room world)
+     :room-count  (:room-count world)
      :level-name  (:level-name world)
      :hurt-side   (:hurt-side world)
      :hurt-dir    (:hurt-dir world)
@@ -920,14 +923,15 @@
 (defn- play-door-sfx [^map world]
   (when (:sound-on world) (play-sfx! :door)))
 
-(defn door-result
-  "When the player steps on a door: either victory (final level) or
-   the next-level result."
-  [^map world ^float t-start ^float now]
-  (assoc (if (or (:custom? world) (php/>= (:level world) num-levels))
-           (result-end :victory world t-start now)
-           (result-next-level world t-start now))
-         :cleared-level (:level world)))
+(defn door-result [^map world ^float t-start ^float now]
+  (cond
+    (and (:custom? world) (:room world) (< (:room world) (:room-count world)))
+    {:next-room (+ 1 (:room world))}
+
+    (or (:custom? world) (php/>= (:level world) num-levels))
+    (assoc (result-end :victory world t-start now) :cleared-level (:level world))
+
+    :else                                                                      (assoc (result-next-level world t-start now) :cleared-level (:level world))))
 
 ;; =====================================================================
 ;; § Game loop (one level)
@@ -1823,30 +1827,36 @@
 (defn- run-standalone [custom initial-settings difficulty seed god? armory? full-map? max-rows max-cols]
   (demo/reset-off!)
   (music/start-music!)
-  (loop [attempt seed settings initial-settings]
+  (loop [attempt seed settings initial-settings room 1]
     (rng/seed! attempt)
     (clear-screen)
-    (let [base   (if custom (build-custom-world custom difficulty) (build-endless difficulty))
+    (let [base   (cond
+                   (:maps custom) (build-pack-room custom room difficulty)
+                   custom         (build-custom-world custom difficulty)
+                   :else          (build-endless difficulty))
           world  (assoc base :settings settings :settings-cursor 0 :sound-on true
                         :show-map (restart-show-map? settings)
                         :god? god? :armory? armory? :full-map? full-map?
                         :owned-weapons (if armory? (set weapon-order) (:owned-weapons base)))
           result (game-loop world max-rows max-cols)
           action (cond
-                   (:restart result) :restart
-                   (:quit result)    (if custom :quit :title)
+                   (:next-room result) :advance
+                   (:restart result)   :restart
+                   (:quit result)      (if custom :quit :title)
                    custom
                    (do (clear-screen)
                        (end-loop (fn [cols rows]
-                                   (render-custom-screen cols rows (:victory result) (:kills result) (:survived-s result)))))
+                                   (render-custom-screen cols rows (:victory result) (:kills result) (:survived-s result) (when (:pack-name base) base)))))
                    :else
                    (let [completed (:completed-waves result)
                          best      (record-endless! difficulty completed (or god? armory? full-map?))]
                      (clear-screen)
                      (end-loop (fn [cols rows] (render-endless-screen cols rows completed (or best 0) difficulty)) true)))]
-      (if (or (= action :restart) (= action :restart-same))
-        (recur (if custom seed (rng/fresh-seed)) (load-settings))
-        (do (music/stop-music!) (clear-screen) action)))))
+      (cond
+        (= action :advance)                               (recur (rng/fresh-seed) (load-settings) (:next-room result))
+        (or (= action :restart) (= action :restart-same))
+        (recur (if custom attempt (rng/fresh-seed)) (load-settings) room)
+        :else                                             (do (music/stop-music!) (clear-screen) action)))))
 
 (defn playtest! [parsed]
   (let [settings (load-settings)]
@@ -1882,11 +1892,16 @@
         daily?      (cli/opt ctx "daily")
         endless?    (cli/opt ctx "endless")
         map-path    (cli/opt ctx "map")
-        custom      (when (some? map-path)
-                      (if (or daily? endless? (some? seed-raw) replay? record? start-level
-                              (.hasParameterOption (:input ctx) (phel->php ["--level" "-l" "--demo" "--record"])))
-                        {:error "--map cannot be combined with --daily, --endless, --level, --seed, --demo or --record."}
-                        (map-file/read-map map-path)))
+        pack-path   (cli/opt ctx "pack")
+        custom      (when (or (some? map-path) (some? pack-path))
+                      (cond
+                        (and (some? map-path) (some? pack-path)) {:error "--pack cannot be combined with --map."}
+                        (or daily? endless? (some? seed-raw) replay? record? start-level
+                            (.hasParameterOption (:input ctx) (phel->php ["--level" "-l" "--demo" "--record"])))
+                        {:error (str (if (some? pack-path) "--pack" "--map")
+                                     " cannot be combined with --daily, --endless, --level, --seed, --demo or --record.")}
+                        (some? pack-path) (map-file/read-pack pack-path)
+                        :else (map-file/read-map map-path)))
         conflict    (daily-conflict {:seed seed-raw :level lv-raw :difficulty diff-raw
                                      :god (cli/opt ctx "god") :armory (cli/opt ctx "armory")
                                      :full-map (cli/opt ctx "full-map") :record record-path :demo demo-path})
@@ -2046,7 +2061,10 @@
    :doc  "Start the DOOM showcase. WASD / arrow keys move + turn,
           space fires, M toggles the minimap, N toggles sound,
           P pauses, Q quits. Walk into a door to advance levels."
-   :opts [{:name "map"
+   :opts [{:name "pack"
+           :mode :required
+           :doc "Play an ordered set of local maps, e.g. --pack=example/pack.json."}
+          {:name "map"
            :mode :required
            :doc "Play one local ASCII map, e.g. --map=courtyard.map."}
           {:name "endless"

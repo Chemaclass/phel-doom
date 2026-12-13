@@ -11,6 +11,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Added
 
+- Play a folder of maps in order with `play --pack=example/pack.json`. Retry any room without touching campaign progress.
 - Draw, resize and playtest a local room with `edit courtyard.map`. Press `W` to save it.
 - Follow a mysterious bell through ten short lines in the campaign's opening banners.
 - Read a sign and an abandoned terminal in the level 4 fortress.

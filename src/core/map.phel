@@ -682,3 +682,36 @@
                   :else                          (recur y (+ x 1) grid (conj row value)
                                                         (if (= ch "@") [x y] spawn)
                                                         (if (= ch "D") [x y] exit)))))))))))
+
+(defn- pack-filename? [filename]
+  (and (php/is_string filename)
+       (= 1 (php/preg_match "/\\A[ -~]+\\z/D" filename))
+       (not (php/str_contains filename "\\"))
+       (not (php/str_contains filename ":"))
+       (not (php/str_starts_with filename "/"))
+       (every? (fn [part] (and (not= part "") (not= part ".") (not= part "..")))
+               (vec (php/explode "/" filename)))))
+
+(defn- invalid-pack-entry [maps]
+  (loop [remaining maps number 1]
+    (cond
+      (empty? remaining)                       nil
+      (not (pack-filename? (first remaining))) number
+      :else                                    (recur (rest remaining) (+ number 1)))))
+
+(defn parse-pack-manifest [text]
+  (let [object (php/json_decode text)
+        raw    (if (php/is_object object) (php/get_object_vars object) nil)]
+    (cond
+      (not (php/is_array raw))                                                                                               {:error "Pack manifest must be a JSON object"}
+      (not (php/array_key_exists "version" raw))                                                                             {:error "Pack version is required"}
+      (not (php/=== 1 (php/aget raw "version")))                                                                             {:error "Unsupported pack version"}
+      (not (php/array_key_exists "name" raw))                                                                                {:error "Pack name is required"}
+      (not (php/is_string (php/aget raw "name")))                                                                            {:error "Pack name must be printable ASCII"}
+      (or (= "" (php/trim (php/aget raw "name"))) (not (= 1 (php/preg_match "/\\A[ -~]{1,24}\\z/D" (php/aget raw "name"))))) {:error "Pack name must be 1 to 24 printable ASCII characters"}
+      (not (php/array_key_exists "maps" raw))                                                                                {:error "Pack maps are required"}
+      (not (php/is_array (php/aget raw "maps")))                                                                             {:error "Pack maps must be an array"}
+      (not (php/array_is_list (php/aget raw "maps")))                                                                        {:error "Pack maps must be an array"}
+      (or (< (php/count (php/aget raw "maps")) 1) (> (php/count (php/aget raw "maps")) 16))                                  {:error "Pack needs 1 to 16 maps"}
+      (some? (invalid-pack-entry (vec (php/aget raw "maps"))))                                                               {:error (str "Pack map " (invalid-pack-entry (vec (php/aget raw "maps"))) " filename must be a local relative path without traversal")}
+      :else                                                                                                                  {:name (php/aget raw "name") :maps (vec (php/aget raw "maps"))})))

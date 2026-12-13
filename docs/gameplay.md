@@ -12,6 +12,12 @@ Run `composer play -- --map=courtyard.map` from the project root or `php out/mai
 
 Custom play skips the title screen. You can choose a difficulty. Quick save, quick load and campaign records are disabled. Leave out `--level`, `--seed`, `--daily`, `--endless`, `--record` and `--demo`. See [the map format](map.md#local-map-files) to make your own room.
 
+## Play a map pack
+
+Run `composer play -- --pack=example/pack.json` to play both courtyards. The banner shows the pack name and room number. Each exit starts the next room with fresh health and equipment. The final exit completes the pack.
+
+Press `R` on a result screen to retry that room or `Q` to leave. Packs have the same limits as single maps. Use only one of `--pack` and `--map`. See [how to share a pack](map.md#share-a-map-pack).
+
 ## Endless survival
 
 Press `E` on the title screen or run `composer play -- --endless`. Start in the courtyard with a pistol and a chainsaw. The top line shows the wave and how many opponents remain. There is no exit. Each opponent stays down until the next wave.

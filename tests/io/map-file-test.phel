@@ -36,3 +36,104 @@
       (php/clearstatcache)
       (is (= 0644 (bit-and 0777 (php/fileperms path))))
       (finally (php/unlink path)))))
+
+(deftest sample-pack-loads-rooms-in-manifest-order
+  (let [pack (file/read-pack "example/pack.json")]
+    (is (= "TWO COURTYARDS" (:name pack)))
+    (is (= 2 (count (:maps pack))))
+    (is (not= (:grid (first (:maps pack))) (:grid (last (:maps pack)))))))
+
+(deftest missing-pack-is-reported
+  (is (:error (file/read-pack "no-such-pack.json"))))
+
+(deftest pack-rejects-missing-second-map-and-escaping-link
+  (let [dir      (php/sys_get_temp_dir)
+        folder   (php/tempnam dir "pack-")
+        manifest (str folder "/pack.json")
+        outside  (php/tempnam dir "room-")]
+    (php/unlink folder)
+    (php/mkdir folder)
+    (try
+      (php/file_put_contents outside room)
+      (php/file_put_contents (str folder "/ok.map") room)
+      (php/file_put_contents manifest "{\"version\":1,\"name\":\"safe\",\"maps\":[\"ok.map\",\"missing.map\"]}")
+      (is (php/str_contains (:error (file/read-pack manifest)) "map 2"))
+      (php/symlink outside (str folder "/link.map"))
+      (php/file_put_contents manifest "{\"version\":1,\"name\":\"safe\",\"maps\":[\"link.map\"]}")
+      (is (php/str_contains (:error (file/read-pack manifest)) "outside pack"))
+      (finally
+        (when (php/is_link (str folder "/link.map")) (php/unlink (str folder "/link.map")))
+        (php/unlink manifest)
+        (php/unlink (str folder "/ok.map"))
+        (php/unlink outside)
+        (php/rmdir folder)))))
+
+(deftest copied-pack-loads-when-current-directory-changes
+  (let [dir    (php/sys_get_temp_dir)
+        folder (php/tempnam dir "pack-copy-")
+        cwd    (php/getcwd)]
+    (php/unlink folder)
+    (php/mkdir folder)
+    (try
+      (php/copy "example/pack.json" (str folder "/pack.json"))
+      (php/copy "example/z-courtyard.map" (str folder "/z-courtyard.map"))
+      (php/copy "example/a-courtyard.map" (str folder "/a-courtyard.map"))
+      (php/chdir dir)
+      (let [pack (file/read-pack (str folder "/pack.json"))]
+        (is (= "TWO COURTYARDS" (:name pack)))
+        (is (= [7 1] (:exit (first (:maps pack))))))
+      (finally
+        (php/chdir cwd)
+        (php/unlink (str folder "/pack.json"))
+        (php/unlink (str folder "/z-courtyard.map"))
+        (php/unlink (str folder "/a-courtyard.map"))
+        (php/rmdir folder)))))
+
+(deftest pack-rejects-invalid-second-room-before-play
+  (let [folder (php/tempnam (php/sys_get_temp_dir) "bad-pack-")]
+    (php/unlink folder)
+    (php/mkdir folder)
+    (try
+      (php/file_put_contents (str folder "/pack.json") "{\"version\":1,\"name\":\"safe\",\"maps\":[\"ok.map\",\"broken.map\"]}")
+      (php/file_put_contents (str folder "/ok.map") room)
+      (php/file_put_contents (str folder "/broken.map") "#####\n#@XD#\n#...#\n#...#\n#####")
+      (let [error (:error (file/read-pack (str folder "/pack.json")))]
+        (is (php/str_contains error "map 2"))
+        (is (php/str_contains error "column 3")))
+      (finally
+        (php/unlink (str folder "/pack.json"))
+        (php/unlink (str folder "/ok.map"))
+        (php/unlink (str folder "/broken.map"))
+        (php/rmdir folder)))))
+
+(deftest pack-manifest-has-a-bounded-file-size
+  (let [path (php/tempnam (php/sys_get_temp_dir) "large-pack-")]
+    (try
+      (php/file_put_contents path (php/str_repeat " " 16641))
+      (is (php/str_contains (:error (file/read-pack path)) "16640"))
+      (finally (php/unlink path)))))
+
+(deftest manifest-links-must-stay-inside-pack
+  (let [dir      (php/sys_get_temp_dir)
+        folder   (php/tempnam dir "manifest-")
+        path     (str folder "/pack.json")
+        outside  (php/tempnam dir "external-")
+        inside   (str folder "/inside.json")
+        map-path (str folder "/ok.map")]
+    (php/unlink folder)
+    (php/mkdir folder)
+    (try
+      (php/file_put_contents map-path room)
+      (php/file_put_contents outside "{\"version\":1,\"name\":\"safe\",\"maps\":[\"ok.map\"]}")
+      (php/copy outside inside)
+      (php/symlink outside path)
+      (is (:error (file/read-pack path)))
+      (php/unlink path)
+      (php/symlink inside path)
+      (is (= "safe" (:name (file/read-pack path))))
+      (finally
+        (php/unlink path)
+        (php/unlink map-path)
+        (php/unlink outside)
+        (php/unlink inside)
+        (php/rmdir folder)))))

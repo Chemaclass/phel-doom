@@ -20,6 +20,16 @@ Press `W` to save or `P` to play the draft. Both check the room first. Fix the m
 
 The editor reads regular local files. It writes the full grid with LF line endings to a temporary file in the same directory before replacing the original. If the write fails, the draft stays open.
 
+## Share a map pack
+
+Copy the whole [example folder](../example/pack.json) to another machine with the game installed. Keep the filenames and folder layout. Run `php out/main.php play --pack=/path/to/example/pack.json` from the built project. The game resolves each filename from the folder containing the manifest.
+
+```json
+{"version":1,"name":"TWO COURTYARDS","maps":["z-courtyard.map","a-courtyard.map"]}
+```
+
+Version 1 accepts a nonblank name of up to 24 printable ASCII characters and 1 to 16 maps in play order. The manifest and each map have a separate 16,640 byte limit. Use printable ASCII relative paths with forward slashes. Empty components, `.`, `..`, backslashes, colons, absolute paths and links outside the folder are invalid. The game checks every room before it starts.
+
 ## Cells
 
 A grid is a vector of integer rows. Use the named constants rather than raw literals.

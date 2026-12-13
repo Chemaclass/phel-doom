@@ -95,6 +95,8 @@ Walls and sky index a 24-step grayscale `shade-table`, so stone stays neutral an
 
 `paint-intro-splash` centres the level name and the colour-coded objective. During the same 1.5 seconds, campaign levels show a quieter story line below the objective. All ten lines fit at 80x24.
 
+In a map pack, the banner and status line show the pack name and room number. The status line keeps only the room number and total when the full name would crowd the equipment display.
+
 The story needs ten scene rows and enough columns for its text, eight spaces and two border cells. Resizing below either limit hides the line. The renderer draws the banner over the weapon and other gameplay overlays so the objective stays visible on short screens. Pause and help menus still appear on top.
 
 ## Sky and floor gradients

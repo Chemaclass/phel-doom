@@ -59,21 +59,30 @@
          (replace-map! path text))
     (finally (php/restore_error_handler))))
 
+(defn- pack-path [base path]
+  (when base
+    (let [resolved (php/realpath path)
+          root     (str (php/rtrim base php/DIRECTORY_SEPARATOR) php/DIRECTORY_SEPARATOR)]
+      (when (and resolved (php/str_starts_with resolved root)) resolved))))
+
+(defn- pack-rooms [base manifest]
+  (loop [names (:maps manifest) rooms [] number 1]
+    (if (empty? names)
+      {:name (:name manifest) :maps rooms}
+      (let [filename (first names)
+            path     (pack-path base (str base php/DIRECTORY_SEPARATOR filename))
+            room     (if path (read-map path) {:error "missing file or path outside pack"})]
+        (if (:error room)
+          {:error (str "Pack map " number " (" (php/json_encode filename php/JSON_HEX_TAG) "): " (:error room))}
+          (recur (rest names) (conj rooms room) (+ number 1)))))))
+
 (defn read-pack [path]
   (if (not (local-path? path))
     {:error "Pack requires a local file path"}
-    (let [source   (map-source path)
-          manifest (if (:error source) source (parse-pack-manifest (:text source)))
-          base     (php/realpath (php/dirname path))]
-      (if (or (:error manifest) (not base))
-        {:error (str (or (:error manifest) "Cannot resolve pack directory") " in " (php/json_encode path (+ php/JSON_HEX_TAG php/JSON_INVALID_UTF8_SUBSTITUTE)))}
-        (loop [names (:maps manifest) rooms [] number 1]
-          (if (empty? names)
-            {:name (:name manifest) :maps rooms}
-            (let [filename (first names)
-                  resolved (php/realpath (str base php/DIRECTORY_SEPARATOR filename))
-                  within?  (and resolved (php/str_starts_with resolved (str (php/rtrim base php/DIRECTORY_SEPARATOR) php/DIRECTORY_SEPARATOR)))
-                  room     (if within? (read-map resolved) {:error "missing file or path outside pack"})]
-              (if (:error room)
-                {:error (str "Pack map " number " (" (php/json_encode filename (+ php/JSON_HEX_TAG php/JSON_INVALID_UTF8_SUBSTITUTE)) "): " (:error room))}
-                (recur (rest names) (conj rooms room) (+ number 1))))))))))
+    (let [base     (php/realpath (php/dirname path))
+          resolved (pack-path base path)
+          source   (if resolved (map-source resolved) {:error "Pack manifest missing or outside pack"})
+          manifest (if (:error source) source (parse-pack-manifest (:text source)))]
+      (if (:error manifest)
+        {:error (str (:error manifest) " in " (php/json_encode path (+ php/JSON_HEX_TAG php/JSON_INVALID_UTF8_SUBSTITUTE)))}
+        (pack-rooms base manifest)))))

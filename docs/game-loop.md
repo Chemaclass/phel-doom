@@ -9,6 +9,8 @@
 3. **`run-levels`**: the level chain. Carries lives, kills, time, run stats, backpack, owned weapons, the active weapon with per-weapon ammo, the minimap and sound toggles, and live settings. Stamina does not carry: each level starts with a full pool.
 4. **`game-loop`**: one level. Returns a result kind (below).
 
+Local maps and packs skip the menu. `run-play` checks the whole pack before terminal setup. `run-standalone` builds one room at a time in manifest order. A retry uses the current room and seed. Walking through the last exit opens the pack result screen.
+
 ## One frame of `game-loop`
 
 1. **Size.** Ask `resized?` (SIGWINCH), then fork `stty size` only when `sample-size?` says so. `cap-dims` applies `--max-cols` / `--max-rows`. `redraw-if-resized` clears the screen on a size change.

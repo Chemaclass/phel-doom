@@ -1,7 +1,7 @@
 ---
 description: "Use to evaluate a Phel expression and check behavior without writing a test"
 disable-model-invocation: true
-allowed-tools: "Bash(PHEL_DOOM_SILENT=1 vendor/bin/phel *), Bash(PHEL_DOOM_SILENT=1 timeout *), Bash(echo *), Read, Write"
+allowed-tools: "shell(PHEL_DOOM_SILENT=1 vendor/bin/phel *), shell(PHEL_DOOM_SILENT=1 timeout *), shell(echo *), read, write"
 x-claude:
   argument-hint: "<phel expression>"
 ---

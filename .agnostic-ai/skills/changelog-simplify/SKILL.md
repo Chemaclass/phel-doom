@@ -1,7 +1,7 @@
 ---
 description: "Use to shorten and de-duplicate the CHANGELOG.md Unreleased notes, then commit and push"
 disable-model-invocation: true
-allowed-tools: "Read, Edit, Bash(git *)"
+allowed-tools: "read, edit, shell(git *)"
 ---
 
 # Simplify Changelog

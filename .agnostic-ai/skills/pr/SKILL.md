@@ -1,6 +1,6 @@
 ---
 description: "Use to push the branch and open a PR with a concise body, assignee and label"
-allowed-tools: "Read, Edit, Bash(git *), Bash(gh *)"
+allowed-tools: "read, edit, shell(git *), shell(gh *)"
 x-claude:
   argument-hint: "[issue-number]"
 ---

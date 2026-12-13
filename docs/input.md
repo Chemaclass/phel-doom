@@ -5,6 +5,8 @@ Raw stdin to world state, in two layers:
 - `src/io/input.phel`: side effects. `stty`, ANSI escapes, signal handlers, non-blocking `fread`.
 - `src/glue/controls.phel`: pure. Parses the drained byte string into hold counters, rising edges and mouselook. Fully unit-tested.
 
+The [map editor](map.md#edit-a-room) uses `editor-keys` to decode a batch in order. It ignores release events. A playtest uses the usual game controls and returns to the editor without starting a second terminal session.
+
 For player-facing controls, see [gameplay.md](gameplay.md#controls). This table maps keys to parser output:
 
 | Keys | Parsed into |

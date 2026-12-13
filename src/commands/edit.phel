@@ -1,0 +1,58 @@
+(ns phel-doom.commands.edit
+  (:require phel.cli :as cli)
+  (:require phel-doom.commands.play :as play)
+  (:require phel-doom.core.editor :as editor)
+  (:require phel-doom.glue.controls :refer [editor-input])
+  (:require phel-doom.io.input :as input)
+  (:require phel-doom.io.map-file :as file)
+  (:require phel-doom.io.render :refer [render-editor!]))
+
+(defn- edit-keys! [path draft intents]
+  (loop [current draft pending intents]
+    (if (empty? pending)
+      current
+      (let [changed (editor/step current (first pending))]
+        (case (:effect changed)
+          :quit changed
+          :test (do (play/playtest! (:parsed changed))
+                    (input/release-mouse!)
+                    (assoc (dissoc changed :parsed) :effect nil :message "Back from playtest"))
+          :save (recur (if (file/save-map! path (editor/draft-text changed))
+                         (editor/saved changed)
+                         (assoc changed :effect nil :message "Save failed. Check file permissions."))
+                       (rest pending))
+          (recur changed (rest pending)))))))
+
+(defn- edit-loop! [path draft]
+  (loop [current draft frame 0 size nil redraw? true pending ""]
+    (when-not (or (input/interrupted?) (= :quit (:effect current)))
+      (let [measure?    (play/sample-size? (input/resized?) (input/resize-armed?) frame)
+            [rows cols] (if measure? (input/term-size) size)]
+        (when (or redraw? (not= size [rows cols]))
+          (render-editor! current cols rows))
+        (php/usleep 16000)
+        (let [[intents tail] (editor-input (str pending (input/drain-keys)))
+              updated        (edit-keys! path current intents)]
+          (recur updated (if (some (fn [k] (= k :test)) intents) 0 (+ frame 1)) [rows cols] (seq intents) tail))))))
+
+(defn- run-edit [ctx]
+  (let [path   (cli/arg ctx "file")
+        source (file/read-draft path)
+        draft  (if (:error source) source (editor/new-draft (:text source)))]
+    (cond
+      (:error draft)                (do (cli/error ctx (:error draft)) 1)
+      (not (input/terminal-input?)) (do (cli/error ctx "The editor requires an interactive terminal.") 1)
+      :else                         (do
+                                      (input/install-signal-handlers!)
+                                      (input/install-resize-handler!)
+                                      (try
+                                        (input/init-input! false)
+                                        (edit-loop! path draft)
+                                        (finally (play/teardown!)))
+                                      0))))
+
+(def edit-command
+  {:name "edit"
+   :doc "Edit a local ASCII map or start a new room."
+   :args [{:name "file" :mode :required :doc "Local map file"}]
+   :run run-edit})

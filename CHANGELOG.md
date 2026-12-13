@@ -11,6 +11,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Added
 
+- Draw, resize and playtest a local room with `edit courtyard.map`. Press `W` to save it.
 - Follow a mysterious bell through ten short lines in the campaign's opening banners.
 - Read a sign and an abandoned terminal in the level 4 fortress.
 - Play a local ASCII room with `play --map=courtyard.map` and retry it without changing campaign saves or records.

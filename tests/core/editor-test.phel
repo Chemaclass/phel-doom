@@ -1,0 +1,76 @@
+(ns phel-doom-tests.core.editor-test
+  (:require phel.test :refer [deftest is])
+  (:require phel-doom.core.editor :as editor))
+
+(deftest new-room-validates
+  (is (nil? (:error (editor/new-draft nil)))))
+
+(deftest new-room-keeps-lf-grid
+  (let [text "#####\n#@.D#\n#...#\n#...#\n#####\n"]
+    (is (= text (editor/draft-text (editor/new-draft text))))))
+
+(deftest new-room-normalises-crlf
+  (is (= "#####\n#@.D#\n#...#\n#...#\n#####\n" (editor/draft-text (editor/new-draft "#####\r\n#@.D#\r\n#...#\r\n#...#\r\n#####\r\n")))))
+
+(deftest unknown-bytes-are-rejected
+  (is (:error (editor/new-draft "#####\n#@\eD#\n#...#\n#...#\n#####"))))
+
+(deftest movement-stays-within-room
+  (let [draft (editor/new-draft nil)]
+    (is (= [0 0] ((juxt :x :y) (editor/step draft :left))))))
+
+(deftest painting-undo-restores-original-grid
+  (let [draft   (editor/step (editor/new-draft nil) :down)
+        changed (editor/step draft :floor)]
+    (is (= (:rows draft) (:rows (editor/step changed :undo))))))
+
+(deftest painting-start-moves-existing-start
+  (let [draft (-> (editor/new-draft nil) (editor/step :down) (editor/step :right) (editor/step :right) (editor/step :start))]
+    (is (= 1 (php/substr_count (editor/draft-text draft) "@")))))
+
+(deftest saving-invalid-grid-is-blocked
+  (let [draft  (editor/step (editor/new-draft nil) :floor)
+        result (editor/step draft :save)]
+    (is (nil? (:effect result)))
+    (is (:message result))
+    (is (= [0 0] (:invalid result)))))
+
+(deftest dirty-quit-needs-confirmation
+  (let [draft (-> (editor/new-draft nil) (editor/step :down) (editor/step :floor) (editor/step :quit))]
+    (is (:confirm? draft))
+    (is (= :quit (:effect (editor/step draft :confirm))))))
+
+(deftest save-marks-draft-clean
+  (let [draft (-> (editor/new-draft nil) (editor/step :down) (editor/step :right) (editor/step :right) (editor/step :secret))]
+    (is (not (:dirty? (editor/saved draft))))))
+
+(deftest playtest-validates-first
+  (is (= :test (:effect (editor/step (editor/new-draft nil) :test)))))
+
+(deftest room-can-grow-and-undo
+  (let [draft    (editor/new-draft nil)
+        enlarged (editor/step draft :grow-width)]
+    (is (= (+ 1 (php/strlen (first (:rows draft)))) (php/strlen (first (:rows enlarged)))))
+    (is (= (:rows draft) (:rows (editor/step enlarged :undo))))))
+
+(deftest room-can-shrink-with-bounds
+  (let [draft (editor/new-draft "#####\n#@.D#\n#...#\n#...#\n#####")]
+    (is (= (:rows draft) (:rows (editor/step draft :shrink-width))))))
+
+(deftest loaded-invalid-room-can-be-repaired
+  (let [draft (editor/new-draft ".####\n#@.D#\n#...#\n#...#\n#####")
+        fixed (editor/step draft :wall)]
+    (is (= :save (:effect (editor/step fixed :save))))))
+
+(deftest playtest-provides-the-validated-map
+  (is (:parsed (editor/step (editor/new-draft nil) :test))))
+
+(deftest blocked-exit-points-to-door
+  (let [draft (editor/new-draft "#######\n#@#D..#\n#.#...#\n#.#...#\n#######")]
+    (is (= [3 1] (:invalid (editor/step draft :test))))))
+
+(deftest undo-resize-keeps-cursor-in-room
+  (let [wider    (editor/step (editor/new-draft nil) :grow-width)
+        last-x   (- (php/strlen (first (:rows wider))) 1)
+        restored (editor/step (assoc wider :x last-x) :undo)]
+    (is (< (:x restored) (php/strlen (first (:rows restored)))))))

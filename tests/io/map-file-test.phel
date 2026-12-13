@@ -1,0 +1,38 @@
+(ns phel-doom-tests.io.map-file-test
+  (:require phel.test :refer [deftest is])
+  (:require phel-doom.io.map-file :as file))
+
+(def- room "#####\n#@.D#\n#...#\n#...#\n#####\n")
+
+(deftest room-round-trip
+  (let [path (php/tempnam (php/sys_get_temp_dir) "draft-")]
+    (try
+      (php/unlink path)
+      (is (nil? (:text (file/read-draft path))))
+      (is (file/save-map! path room))
+      (is (= room (:text (file/read-draft path))))
+      (is (= [3 1] (:exit (file/read-map path))))
+      (finally (when (php/is_file path) (php/unlink path))))))
+
+(deftest failed-write-preserves-existing-file
+  (let [path (php/tempnam (php/sys_get_temp_dir) "draft-")]
+    (try
+      (php/file_put_contents path "original")
+      (php/chmod path 0400)
+      (is (not (file/save-map! path room)))
+      (is (= "original" (php/file_get_contents path)))
+      (finally (php/unlink path)))))
+
+(deftest editor-rejects-non-local-targets
+  (foreach [path ["php://memory" "." "" "bad\nname"]]
+    (is (:error (file/read-draft path)))
+    (is (not (file/save-map! path room)))))
+
+(deftest saving-preserves-shared-map-permissions
+  (let [path (php/tempnam (php/sys_get_temp_dir) "shared-")]
+    (try
+      (php/chmod path 0644)
+      (is (file/save-map! path room))
+      (php/clearstatcache)
+      (is (= 0644 (bit-and 0777 (php/fileperms path))))
+      (finally (php/unlink path)))))

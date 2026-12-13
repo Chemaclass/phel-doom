@@ -11,14 +11,50 @@
       (php/file_get_contents path false nil 0 (+ max-bytes 1)))
     (finally (php/restore_error_handler))))
 
+(defn- local-path? [path]
+  (and (not= path "") (= 0 (php/preg_match "#[[:cntrl:]]|://#D" path))))
+
+(defn- map-source [path]
+  (let [text (read-local path)]
+    (cond
+      (not (php/is_string text))      {:error "Cannot read map file"}
+      (> (php/strlen text) max-bytes) {:error "Map exceeds 16640 bytes"}
+      :else                           {:text text})))
+
 (defn read-map [path]
-  (if (or (= path "") (= 1 (php/preg_match "#[[:cntrl:]]|://#D" path)))
-    {:error "--map requires a local file path."}
-    (let [text   (read-local path)
-          parsed (cond
-                   (not (php/is_string text))      {:error "Cannot read map file"}
-                   (> (php/strlen text) max-bytes) {:error "Map exceeds 16640 bytes"}
-                   :else                           (parse-custom-map text))]
+  (if (local-path? path)
+    (let [source (map-source path)
+          parsed (if (:error source) source (parse-custom-map (:text source)))]
       (if (:error parsed)
         {:error (str (:error parsed) " in " (php/json_encode path (+ php/JSON_HEX_TAG php/JSON_INVALID_UTF8_SUBSTITUTE php/JSON_UNESCAPED_SLASHES)))}
-        parsed))))
+        parsed))
+    {:error "--map requires a local file path."}))
+
+(defn read-draft [path]
+  (cond
+    (or (not (local-path? path)) (php/is_link path)) {:error "Choose a local file, not a link."}
+    (php/file_exists path)                           (map-source path)
+    :else                                            {:text nil}))
+
+(defn- replace-map! [path text]
+  (let [dir (php/realpath (php/dirname path))]
+    (when (and dir (php/is_writable dir))
+      (when-let [tmp (php/tempnam dir ".draft-")]
+        (try
+          (and (= dir (php/dirname tmp))
+               (= (php/strlen text) (php/file_put_contents tmp text))
+               (or (not (php/file_exists path))
+                   (php/chmod tmp (bit-and 0777 (php/fileperms path))))
+               (php/rename tmp path))
+          (finally (when (php/is_file tmp) (php/unlink tmp))))))))
+
+(defn save-map! [path text]
+  (php/set_error_handler (fn [& _] true) php/E_WARNING)
+  (try
+    (php/clearstatcache)
+    (and (local-path? path) (not (php/is_link path))
+         (or (not (php/file_exists path))
+             (and (php/is_file path) (php/is_writable path)
+                  (not= 0 (bit-and 0222 (php/fileperms path)))))
+         (replace-map! path text))
+    (finally (php/restore_error_handler))))

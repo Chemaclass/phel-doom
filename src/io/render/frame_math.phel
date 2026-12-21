@@ -41,27 +41,43 @@
       (= q 6) "↑"
       :else   "↗")))
 
+(defn screen-point
+  "Where world point (x, y) lands: `[column depth]` as a php-array, the column
+   in fractional terminal columns and the depth along the view axis, comparable
+   to the wall `dists`. nil behind the player."
+  [player ^int vw ^float x ^float y]
+  (let [dx    (php/- x (:x player))
+        dy    (php/- y (:y player))
+        cos-a (php/cos (:angle player))
+        sin-a (php/sin (:angle player))
+        depth (php/+ (php/* dx cos-a) (php/* dy sin-a))
+        reach (php/sqrt (php/+ (php/* dx dx) (php/* dy dy)))]
+    ;; Past about 87 degrees off axis the projection runs away to infinity.
+    (when (php/> depth (php/* 0.05 reach))
+      (php/array (php/+ (php/* 0.5 vw)
+                        (php// (php/* (fov-proj-dist vw) (php/- (php/* dy cos-a) (php/* dx sin-a))) depth))
+                 depth))))
+
+(defn depth-key
+  "Array key that `krsort` puts far to near. `n`, the number of things already
+   filed, keeps two at one depth apart, the later one in front."
+  [^float depth ^int n]
+  (php/- (php/* 1024 (php/\intval (php/* 65536.0 depth))) n))
+
 (defn project-enemy
   "Project one enemy into terminal space relative to the player, or nil when it
    is behind the player. Returns
      :x :col      centre column, fractional and whole
      :half-width  half its glyph-art width in columns
-     :dist        depth along the view axis, comparable to the wall `dists`
-     :scale       2.0 for the cyberdemon, else 1.0
+     :dist        depth along the view axis
+     :scale       height in walls (see `enemy/sprite-scale-for`)
      :damage-ratio  0.0 unhurt, towards 1.0 near death
    plus the enemy's :type, :state, :lives, :max-lives and :hit-flash-secs."
   [enemy player ^int vw]
-  (let [dx    (php/- (:x enemy) (:x player))
-        dy    (php/- (:y enemy) (:y player))
-        cos-a (php/cos (:angle player))
-        sin-a (php/sin (:angle player))
-        dist  (php/+ (php/* dx cos-a) (php/* dy sin-a))
-        reach (php/sqrt (php/+ (php/* dx dx) (php/* dy dy)))]
-    ;; Past about 87 degrees off axis the projection runs away to infinity.
-    (if (php/<= dist (php/* 0.05 reach))
-      nil
-      (let [x         (php/+ (php/* 0.5 vw)
-                             (php// (php/* (fov-proj-dist vw) (php/- (php/* dy cos-a) (php/* dx sin-a))) dist))
+  (let [at (screen-point player vw (:x enemy) (:y enemy))]
+    (when at
+      (let [x         (php/aget at 0)
+            dist      (php/aget at 1)
             max-lives (or (:max-lives enemy) 1)
             lives     (or (:lives enemy) max-lives)
             scale     (sprite-scale-for enemy)
@@ -85,14 +101,11 @@
    leaves the nearest on top."
   [enemies player vw]
   (let [by-depth (php/array)]
-    (foreach [enemy (or enemies [])]
+    (foreach [enemy enemies]
       (when (and enemy (:alive enemy))
         (let [proj (project-enemy enemy player vw)]
           (when proj
-            ;; The low digits keep two enemies at one depth from colliding.
-            (php/aset by-depth
-                      (php/- (php/* 1024 (php/intval (php/* 65536.0 (:dist proj)))) (php/count by-depth))
-                      proj)))))
+            (php/aset by-depth (depth-key (:dist proj) (php/count by-depth)) proj)))))
     (php/krsort by-depth)
     (vec (php/array_values by-depth))))
 

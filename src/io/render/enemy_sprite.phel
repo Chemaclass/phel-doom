@@ -36,47 +36,25 @@
 ;; § Mip chain (box-filtered downscales)
 ;; =====================================================================
 
-(def sprite-mips
-  "Per-sprite-id mip chain `{:m1 half-res :m2 quarter-res}` built once
-   at load. The zone pass picks the level whose texel density best matches
-   the on-screen billboard (see `sprite-for-type-lod`).
+(defn- build-mips
+  ;; m1 is half size. Averaging a second time costs readability, so m2
+  ;; (quarter size) keeps a block with any opaque source (horns, limbs, the
+  ;; head), stretches the brightness range back out and gets a dark outline.
+  [sprites]
+  (update-vals sprites
+               (fn [sprite]
+                 (let [m1 (half-mip sprite)]
+                   {:m1 m1
+                    :m2 (silhouette-darken (contrast-stretch (half-mip m1 1) 40) 0.40)}))))
 
-   m1 (half res): standard box-filter, >= 2 opaque sources per block.
-   m2 (quarter res): three load-time passes applied after the second
-     box-filter to fight the readability loss from double averaging:
-     1. min-opaque=1 (any single opaque source keeps the block) --
-        preserves thin features (horns, limbs, head) that 2-of-4
-        would erase at quarter resolution.
-     2. contrast-stretch (min-range 40) -- the double box-filter
-        compresses luminance range; stretching it back toward 0-255
-        restores light/dark separation on far enemies.
-     3. silhouette-darken frac=0.40 -- texels bordering transparency
-        darken by 40%, cutting a clean 1-px dark outline that reads
-        as a figure silhouette at small on-screen sizes."
-  (reduce
-   (fn [acc sid]
-     (let [m1  (half-mip (get enemy-sprites sid))
-           m2r (half-mip m1 1)
-           m2c (contrast-stretch m2r 40)
-           m2  (silhouette-darken m2c 0.40)]
-       (assoc acc sid {:m1 m1 :m2 m2})))
-   {}
-   (keys enemy-sprites)))
+(def sprite-mips
+  "Sprite-id -> `{:m1 half-size :m2 quarter-size}`. `sprite-for-type-lod` picks
+   the level whose size best matches the billboard on screen."
+  (build-mips enemy-sprites))
 
 (def attack-mips
-  "Mip chain for the attack poses (#463), built exactly like
-   `sprite-mips`: same box filter, same m2 contrast-stretch and
-   silhouette-darken, so a winding-up monster reads at distance the way
-   a resting one does."
-  (reduce
-   (fn [acc sid]
-     (let [m1  (half-mip (get attack-sprites sid))
-           m2r (half-mip m1 1)
-           m2c (contrast-stretch m2r 40)
-           m2  (silhouette-darken m2c 0.40)]
-       (assoc acc sid {:m1 m1 :m2 m2})))
-   {}
-   (keys attack-sprites)))
+  "`sprite-mips` for the attack poses (#463)."
+  (build-mips attack-sprites))
 
 (defn sprite-for-type-lod
   "Like `sprite-for-type` but mip-aware: given the billboard's

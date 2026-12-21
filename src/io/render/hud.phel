@@ -5,6 +5,7 @@
   (:require phel-doom.io.render.frame-math :refer [direction-char])
   (:require phel-doom.core.weapons :refer [weapon-order weapons])
   (:require phel-doom.core.state :refer [max-lives])
+  (:require phel-doom.core.state :refer [boss-unlocked?])
   (:require phel-doom.core.version :refer [version])
   (:require phel-doom.core.map :refer [cell-wall cell-door cell-door-blue cell-door-red cell-door-boss cell-door-yellow cell-secret cell-switch-off cell-switch-on])
   (:require phel-doom.core.settings :refer [hud-glyph page-fields pause-menu-options])
@@ -102,19 +103,17 @@
                  (or (php/=== cell nil) (php/=== cell 0) (php/=== cell cell-secret)) found
                  :else                                                               cell))))))
 
-(defn- plan-glyphs [world door-glyph]
+(defn- plan-glyphs [world door-glyph safe]
   ;; Cell code -> minimap cell. Colour alone tells keys and doors apart, so
-  ;; those have colourblind variants (#200).
-  (let [safe    (colorblind-markers (:colorblind (:settings world)))
-        opened? (and (= :boss (:door-lock world)) (contains? (or (:held-keys world) #{}) :boss))
-        out     (php/array)]
+  ;; `safe` holds colourblind variants of those (#200), or nil.
+  (let [out (php/array)]
     (php/aset out 0 minimap-floor)
     (php/aset out cell-wall minimap-wall)
     (php/aset out cell-door door-glyph)
     (php/aset out cell-door-blue (or (:door-blue safe) door-blue-marker))
     (php/aset out cell-door-red (or (:door-red safe) door-red-marker))
     (php/aset out cell-door-yellow (or (:door-yellow safe) door-yellow-marker))
-    (php/aset out cell-door-boss (if opened? door-glyph boss-door-marker))
+    (php/aset out cell-door-boss (if (boss-unlocked? world) door-glyph boss-door-marker))
     (php/aset out cell-switch-off minimap-switch-off)
     (php/aset out cell-switch-on minimap-switch-on)
     out))
@@ -157,9 +156,8 @@
 (defn- map-marks
   ;; Everything that is not architecture, by block index. Later calls win a
   ;; shared block: enemies over pickups, the player over all.
-  [world codes ^int step ^int out-w]
+  [world codes safe ^int step ^int out-w]
   (let [marks               (php/array)
-        safe                (colorblind-markers (:colorblind (:settings world)))
         {:keys [x y angle]} (:player world)
         drops               (fn [weapon] (filter (fn [w] (= weapon (:weapon w))) (:weapon-pickups world)))
         cards               (fn [colour] (filter (fn [k] (= colour (:colour k))) (:keycards world)))]
@@ -207,8 +205,9 @@
         out-w  (php/intval (php/ceil (php// gw step)))
         out-h  (php/intval (php/ceil (php// (php/count pgrid) step)))
         codes  (floor-plan world step gw out-w out-h)
-        marks  (map-marks world codes step out-w)
-        glyphs (plan-glyphs world door-glyph)
+        safe   (colorblind-markers (:colorblind (:settings world)))
+        marks  (map-marks world codes safe step out-w)
+        glyphs (plan-glyphs world door-glyph safe)
         rows   (php/array)]
     (loop [row 0]
       (when (php/< row out-h)
@@ -260,7 +259,6 @@
         cast-ms             (get snap :cast-ms)
         render-ms           (get snap :render-ms)
         bytes               (get snap :bytes)
-        avg-rle             (get snap :avg-rle)
         php-mem             (get snap :php-mem)
         php-mem-peak        (get snap :php-mem-peak)]
     (str "\e[0m\e[1;36m[DEBUG]\e[0m"
@@ -273,7 +271,6 @@
          "  \e[1mcast\e[0m "  (fmt-ms cast-ms) "ms"
          "  \e[1mrender\e[0m " (fmt-ms render-ms) "ms"
          "  \e[1mbytes\e[0m " (fmt-bytes bytes)
-         "  \e[1mrle\e[0m "  (if (nil? avg-rle) "--" (php/number_format avg-rle 1))
          "  \e[1mmem\e[0m "  (fmt-bytes php-mem) "/" (fmt-bytes php-mem-peak)
          "  \e[1msecrets\e[0m "
          (or (get stats :secrets-found) 0) "/"

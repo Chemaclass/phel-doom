@@ -74,7 +74,7 @@ Some wins are invisible in milliseconds and visible in the build. Run `composer 
 - **The camera never moves.** Every rev draws the same picture, so a cache keyed on picture content always hits. One such cache cut a still frame by 28% and then made play four times slower ([Tried and rejected](#tried-and-rejected-do-not-retry)). Confirm any cache with a few hundred moving frames.
 - **Fixed-viewport rows never exercise resize or pitch changes.** A memo keyed on those needs its own sweep.
 - **`phel profile` breaks painters that take the canvas by reference.** It wraps every fn in one that passes arguments by value, so their writes are lost and the frame fails. Time the stages one by one instead.
-- **Live numbers:** press **F3** in game for the cast/render split, bytes emitted, PHP memory and RLE compression. The overlay costs nothing when off.
+- **Live numbers:** press **F3** in game for the cast/render split, bytes emitted and PHP memory. The overlay costs nothing when off.
 
 ## Measured numbers
 

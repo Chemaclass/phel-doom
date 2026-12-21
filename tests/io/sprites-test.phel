@@ -1,12 +1,14 @@
 (ns phel-doom-tests.io.sprites-test
   (:require phel.test :refer [deftest is])
   (:require phel-doom.core.combat :refer [corpse-ttl-seconds fx-ttl-seconds])
+  (:require phel-doom.core.enemy :refer [vertical-hit?])
   (:require phel-doom.core.level :refer [weapon-debut-levels])
+  (:require phel-doom.core.projection :refer [pitch-rows])
   (:require phel-doom.io.render.enemy-sprites-data :refer [pickup-sprites])
-  (:require phel-doom.io.render.frame-math :refer [collect-enemy-projs])
+  (:require phel-doom.io.render.frame-math :refer [collect-enemy-projs screen-point])
   (:require phel-doom.io.render.ink :refer [ink lit-table])
   (:require phel-doom.io.render.scene :refer [floor-line new-view])
-  (:require phel-doom.io.render.sprites :refer [nearest-enemies paint-billboards! paint-sprite! pickup-items screen-point]))
+  (:require phel-doom.io.render.sprites :refer [nearest-enemies paint-billboards! paint-sprite! pickup-items]))
 
 (def- colours (ink false))
 (def- empty-px 0)
@@ -126,6 +128,26 @@
   (foreach [label ["enemy" "pickup" "corpse"]]
     (let [bottom (last (painted-rows (scene view (get things label))))]
       (is (<= (php/abs (- (+ bottom 1) (floor-line view 3.0))) 1.5) label))))
+
+(deftest test-shots-connect-where-the-body-is-drawn
+  ;; The hit test lives in core, the picture here. Compare them wherever the
+  ;; crosshair is clearly on or off the body: rounding may differ by a row.
+  ;; The view is wide enough for both legs of a boss up close.
+  (foreach [dist [0.6 1.0 2.0 4.0 8.0]]
+    (foreach [pitch [-1.0 -0.5 0.0 0.5 1.0]]
+      (foreach [type-kw [:imp :cyber]]
+        (let [vh        23
+              enemy     {:x (+ 5.0 dist) :y 5.0 :alive true :type type-kw :lives 1 :max-lives 1}
+              rows      (painted-rows (scene (new-view 160 vh 1 (pitch-rows pitch (* 2 vh))) {:enemies [enemy]}))
+              crosshair (+ 1 (* 2 (php/intdiv vh 2)))
+              hit?      (vertical-hit? enemy dist vh (pitch-rows pitch vh))
+              label     (str type-kw " at " dist ", pitch " pitch)]
+          (cond
+            (or (empty? rows) (< crosshair (- (first rows) 3)) (> crosshair (+ (last rows) 3)))
+            (is (not hit?) (str label ": aimed past it"))
+            (and (> crosshair (+ (first rows) 3)) (< crosshair (- (last rows) 3)))
+            (is hit? (str label ": aimed at it"))
+            :else                                                                               nil))))))
 
 (deftest test-nearer-things-cover-farther-ones
   (let [near  {:x 7.0 :y 5.0}

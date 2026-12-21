@@ -141,7 +141,7 @@ The story needs ten scene rows and enough columns for its text, eight spaces and
 
 | Setting | Default | Env override | Effect |
 |---------|---------|--------------|--------|
-| Sub-pixel (`:subpixel`) | on | `PHEL_DOOM_NO_SUBPIXEL=1` / `PHEL_DOOM_SUBPIXEL=1` | Two pixels per cell. Off: one colour per cell inside walls and floor, wall edges on whole cells. |
+| Sub-pixel (`:subpixel`) | on | `PHEL_DOOM_NO_SUBPIXEL=1` / `PHEL_DOOM_SUBPIXEL=1` | Two pixels per cell. Off: one colour per cell for sky, walls, floor and edge lines. Sprites and the weapon still use half blocks. |
 | Quad detail (`:quad`) | on | `PHEL_DOOM_QUAD=1` / `PHEL_DOOM_NO_QUAD=1` | Two pixels and two rays per column, drawn with 2x2 glyphs. Needs Sub-pixel on and Low detail off. |
 | Texture filter (`:texmip`) | on | `PHEL_DOOM_TEXMIP=1` | Shrunk textures at a distance. |
 | Low detail (`:fast-walls`) | off | `PHEL_DOOM_FLAT_WALLTEX=1` | One sample per cell inside walls and floor. Edges and sprites keep two pixels per cell. |

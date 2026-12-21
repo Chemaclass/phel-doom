@@ -66,7 +66,8 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 - Linux console mouse look works with gpm. The title screen warns when mouse look is unavailable.
 - `make docker-test` runs as a regular user with a UTF-8 locale and a writable cache.
 - Walls keep their shape up close. They used to be squeezed to fit the screen, and their pattern jumped as you walked.
-- Movement is even. The game dropped fractions of a millisecond every frame, which ran its clock about 5% slow and made equal steps look unequal.
+- Movement is even. The game dropped fractions of a millisecond every frame, which ran its clock 3% to 5% slow and made equal steps look unequal.
+- A level shot hits a monster standing right in front of you. Its hit area used to sit below the crosshair at point-blank range.
 - Corpses lie on the floor and items stand on it, instead of floating at eye level.
 - The weapon no longer has a coloured outline.
 

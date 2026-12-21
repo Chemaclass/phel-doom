@@ -56,7 +56,7 @@ A wounding hit pushes the enemy 1.0 unit along the shot, falling back to 0.5 the
 
 With pitch, a flat cylinder test could hit an enemy while the crosshair points at the floor. `shoot`, `pierce` and `spread-shoot` also require the crosshair on the drawn billboard (`enemy/vertical-hit?`, issue #243).
 
-The crosshair sits at scene row `svh/2`. The feet sit at `round(svh/2 + 0.5*wall-px) + pr` (`pr` = pitch shear) and the body spans `2 * sprite-half-rows` up. That matches the renderer, so near enemies forgive more, far ones need level aim, and the 2x cyberdemon is easiest. `svh` arrives as the world's `:scene-rows`; without it the gate is off. Splash impacts are not gated.
+The crosshair sits at scene row `svh/2`. The feet sit at `round(svh/2 + 0.5*wall-px) + pr` (`pr` = pitch shear) and the body reaches one wall height up, two for the cyberdemon. That matches the picture at every distance, also where a near body is cropped by the screen, so near enemies forgive more, far ones need level aim, and the 2x cyberdemon is easiest. `svh` arrives as the world's `:scene-rows`; without it the gate is off. Splash impacts are not gated.
 
 ### Hit-marker (crosshair feedback)
 

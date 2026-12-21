@@ -71,7 +71,7 @@ Physics details (collision in `physics/try-move`, the `:bob-phase` walk cycle) a
 - **120 fps target.** A frame is due every `perf/frame-seconds`, at every size. It is a ceiling: a slow frame just takes longer, and the loop still yields for `min-yield-us` (1 ms).
 - **Even spacing.** The loop sleeps until a deadline, not for a duration, and `perf/next-deadline` keeps deadlines a fixed step apart. Whatever the tick, the input read or a late wake-up costs comes out of the next wait. A loop that has fallen behind starts a new schedule instead of rushing frames to catch up.
 - **Clamped `dt`.** `clamp-frame-ms` caps a frame at `max-frame-ms` (100 ms, a ~10 fps floor) before it becomes `dt` (#278). One stall cannot tunnel the player through a 1-thick wall in the unswept physics step or drain every timer at once. Real frames sit well under the cap.
-- **`ms-since`** keeps fractions of a millisecond. Whole milliseconds dropped half of one per frame on average, about 5% at 120 fps: the game clock ran slow, and equal steps covered unequal time. It rounds to the microsecond so a recorded demo replays the exact `dt`.
+- **`ms-since`** keeps fractions of a millisecond. Whole milliseconds dropped about half of one per frame. The game clock ran 3% slow at 60 fps and 5% slow at full speed, and equal steps covered unequal time. It rounds to the microsecond so a recorded demo replays the exact `dt`.
 - **One `dt` per frame** for physics, AI and decay, so a frame's simulation stays consistent.
 - **Menu loops** (start, settings, intermission, end screens) sleep a flat `menu-frame-us` (16 ms, ~60 fps). They redraw on entry or resize; settings also redraw when the selected row or a value changes. Unchanged menus stay on screen without a background repaint.
 

@@ -9,9 +9,9 @@
 ;; closure that copies the whole scope (docs/performance.md).
 (ns phel-doom.io.render.scene
   (:require phel-doom.core.engine :refer [fov-proj-dist max-depth proj-dist])
-  (:require phel-doom.core.map :refer [cell-door cell-door-blue cell-door-boss cell-door-red cell-door-yellow
+  (:require phel-doom.core.map :refer [cell-code-count cell-door cell-door-blue cell-door-boss cell-door-red cell-door-yellow
                                        cell-secret cell-switch-off cell-switch-on])
-  (:require phel-doom.core.projection :refer [char-aspect])
+  (:require phel-doom.core.projection :refer [char-aspect nearest-depth wall-px])
   (:require phel-doom.io.render.ink :refer [blood-by-tone darken-base darken-lip darken-shoulder lit-table ramp-first])
   (:require phel-doom.io.render.palette :refer [theme-floor-code])
   (:require phel-doom.io.render.texture :as texture :refer [mip-size]))
@@ -19,11 +19,6 @@
 (def wall-scale
   "Pixel rows a one-unit wall spans at distance 1."
   (php// (php/* 2.0 proj-dist) char-aspect))
-
-(def nearest-depth
-  "Closest distance anything projects at, so a surface in the player's own
-   cell stays finite."
-  0.3)
 
 (defn new-view
   "Pixel geometry of a frame `vw` x `vh` cells with `per-cell` pixel columns
@@ -40,7 +35,7 @@
 (defn wall-rows
   "Pixel rows a one-unit wall spans at perpendicular distance `depth`."
   [^float depth]
-  (php// wall-scale (php/max nearest-depth depth)))
+  (php/* 2.0 (wall-px proj-dist depth)))
 
 (defn floor-line
   "Pixel row where the floor meets a surface at `depth`."
@@ -62,21 +57,23 @@
         lit  (if (php/=== 1 (php/& (php/>> y 1) 1)) (php/+ near 0.12) near)]
     (php/max 0 (php/min (php/- levels 1) (php/\intval (php/* lit (php/- levels 1)))))))
 
-(defn- build-backdrop [view theme console? colours]
+(defn- build-backdrop [view theme console? snap? colours]
   (let [{:keys [w h vh horizon]} view
         floor-code               (if console? 2 (theme-floor-code theme))
         lit                      (lit-table colours)
         rows                     (php/array)]
     (loop [y 0]
       (when (php/< y h)
-        (php/apush rows
-                   (php/array_fill 0 w
-                                   (if (php/< y horizon)
-                                     (php/aget lit (if console? 0 (sky-code y horizon vh)))
-                                     (if console?
-                                       (php/aget lit floor-code)
-                                       (php/aget (php/aget (:fade colours) (flat-floor-level y horizon vh (:levels colours)))
-                                                 floor-code)))))
+        ;; Whole cells take the shade of their lower half.
+        (let [at (if snap? (php/| y 1) y)]
+          (php/apush rows
+                     (php/array_fill 0 w
+                                     (if (php/< at horizon)
+                                       (php/aget lit (if console? 0 (sky-code at horizon vh)))
+                                       (if console?
+                                         (php/aget lit floor-code)
+                                         (php/aget (php/aget (:fade colours) (flat-floor-level at horizon vh (:levels colours)))
+                                                   floor-code))))))
         (recur (php/+ y 1))))
     (php/call_user_func_array "array_merge" rows)))
 
@@ -84,13 +81,13 @@
 
 (defn backdrop
   "A fresh canvas holding sky above the horizon and the level's untextured
-   floor below it. Changes only on resize, look up/down or level load, so the
-   last one is kept."
-  [view theme console? colours]
-  (let [k (php/. (:w view) "x" (:h view) "@" (:horizon view) ":" (:levels colours) ":"
+   floor below it, one colour per terminal cell with `snap?`. Changes only on
+   resize, look up/down or level load, so the last one is kept."
+  [view theme console? snap? colours]
+  (let [k (php/. (:w view) "x" (:h view) "@" (:horizon view) ":" (:levels colours) (if snap? "#" ":")
                  (if console? "console" (theme-floor-code theme)))]
     (when (php/!== k (php/aget backdrop-cache 0))
-      (php/aset backdrop-cache 1 (build-backdrop view theme console? colours))
+      (php/aset backdrop-cache 1 (build-backdrop view theme console? snap? colours))
       (php/aset backdrop-cache 0 k))
     (php/aget backdrop-cache 1)))
 
@@ -106,26 +103,26 @@
 (defn- build-surfaces
   [theme boss-unlocked? textured? console?]
   (let [textures (php/array)
-        lighting (php/array_fill 0 10 lit-by-distance)
+        lighting (php/array_fill 0 cell-code-count lit-by-distance)
         wall     (texture/theme-walls theme)
-        put      (fn [code tex-0 tex-1]
+        entry    (fn [code tex-0 tex-1]
                    [(php/* 2 code) tex-0 tex-1])
         doors    [cell-door cell-door-blue cell-door-red cell-door-yellow]
         entries
         (if console?
           (let [amber (texture/solid 3)]
-            (concat (map (fn [code] (put code (texture/solid 7) (texture/solid 6))) (range 10))
-                    (map (fn [code] (put code amber amber)) [cell-door cell-door-yellow])
-                    [(put cell-door-blue (texture/solid 4) (texture/solid 4))
-                     (put cell-door-red (texture/solid 1) (texture/solid 1))
-                     (put cell-door-boss (texture/solid (if boss-unlocked? 3 1)) (texture/solid (if boss-unlocked? 3 1)))]))
+            (concat (map (fn [code] (entry code (texture/solid 7) (texture/solid 6))) (range cell-code-count))
+                    (map (fn [code] (entry code amber amber)) [cell-door cell-door-yellow])
+                    [(entry cell-door-blue (texture/solid 4) (texture/solid 4))
+                     (entry cell-door-red (texture/solid 1) (texture/solid 1))
+                     (entry cell-door-boss (texture/solid (if boss-unlocked? 3 1)) (texture/solid (if boss-unlocked? 3 1)))]))
           (let [door (if textured? texture/door (texture/solid 130))
                 boss (if boss-unlocked? door (if textured? texture/boss-door (texture/solid 124)))]
-            (concat (map (fn [code] (put code wall wall)) (range 10))
-                    (map (fn [code] (put code door door)) doors)
-                    [(put cell-door-boss boss boss)
-                     (put cell-switch-off texture/switch-off texture/switch-off)
-                     (put cell-switch-on texture/switch-on texture/switch-on)])))]
+            (concat (map (fn [code] (entry code wall wall)) (range cell-code-count))
+                    (map (fn [code] (entry code door door)) doors)
+                    [(entry cell-door-boss boss boss)
+                     (entry cell-switch-off texture/switch-off texture/switch-off)
+                     (entry cell-switch-on texture/switch-on texture/switch-on)])))]
     (foreach [[i tex-0 tex-1] entries]
       (php/aset textures i tex-0)
       (php/aset textures (php/+ i 1) tex-1))
@@ -307,9 +304,12 @@
 
 (defn paint-seams!
   "Trace where walls meet the floor and the sky with a dark line, softer a
-   row either side of the floor seam. Skips edges that are off screen."
-  [^:by-ref canvas wall-top floor-top view]
+   row either side of the floor seam. Skips edges that are off screen. The
+   lines are a pixel thick, or a whole cell with `snap?`."
+  [^:by-ref canvas wall-top floor-top view snap?]
   (let [{:keys [w h]} view
+        thick         (if snap? 2 1)
+        band          (php/* thick w)
         base          darken-base
         shoulder      darken-shoulder
         lip           darken-lip]
@@ -319,19 +319,23 @@
               y1   (php/aget floor-top x)
               tall (php/- y1 y0)]
           (when (php/> tall 2)
-            (when (php/< y1 h)
-              (let [i      (php/+ (php/* (php/- y1 1) w) x)
-                    wall   (php/aget canvas i)
-                    ground (php/aget canvas (php/+ i w))
-                    above  (php/aget canvas (php/- i w))]
-                (php/aset canvas i (php/+ (php/- wall (php/& wall 255)) (php/aget base (php/& wall 255))))
-                (php/aset canvas (php/+ i w) (php/+ (php/- ground (php/& ground 255)) (php/aget shoulder (php/& ground 255))))
-                (when (php/> tall 8)
-                  (php/aset canvas (php/- i w) (php/+ (php/- above (php/& above 255)) (php/aget shoulder (php/& above 255)))))))
-            (when (php/> y0 0)
-              (let [i    (php/+ (php/* y0 w) x)
-                    edge (php/aget canvas i)]
-                (php/aset canvas i (php/+ (php/- edge (php/& edge 255)) (php/aget lip (php/& edge 255))))))))
+            (loop [k 0]
+              (when (php/< k thick)
+                (when (php/< y1 h)
+                  (let [below  (php/+ (php/* (php/+ y1 k) w) x)
+                        i      (php/- below band)
+                        ground (php/aget canvas below)
+                        wall   (php/aget canvas i)
+                        above  (php/aget canvas (php/- i band))]
+                    (php/aset canvas below (php/+ (php/- ground (php/& ground 255)) (php/aget shoulder (php/& ground 255))))
+                    (php/aset canvas i (php/+ (php/- wall (php/& wall 255)) (php/aget base (php/& wall 255))))
+                    (when (php/> tall 8)
+                      (php/aset canvas (php/- i band) (php/+ (php/- above (php/& above 255)) (php/aget shoulder (php/& above 255)))))))
+                (when (php/> y0 0)
+                  (let [i    (php/+ (php/* (php/+ y0 k) w) x)
+                        edge (php/aget canvas i)]
+                    (php/aset canvas i (php/+ (php/- edge (php/& edge 255)) (php/aget lip (php/& edge 255))))))
+                (recur (php/+ k 1))))))
         (recur (php/+ x 1))))))
 
 (def- wash-threshold 0.4)

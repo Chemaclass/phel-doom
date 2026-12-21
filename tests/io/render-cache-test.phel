@@ -315,7 +315,7 @@
 ;; Camera pitch (look up/down, issue #231): a vertical horizon shear.
 ;; pitch=0 must reproduce the unpitched frame byte-for-byte; positive
 ;; pitch (look up) shears the wall/floor band DOWN the screen so the top
-;; rows show more (RLE-friendly) sky, and negative pitch (look down)
+;; rows show more sky, and negative pitch (look down)
 ;; pulls the textured floor up into the top rows.
 ;; ---------------------------------------------------------------------
 
@@ -393,6 +393,24 @@
       (let [lines (php/explode "\n" (frame->string world (assoc stats :quad quad?) cols rows))]
         (is (every? (fn [i] (= cols (visible-width (php/aget lines i)))) (range (- rows 1)))
             (str cols "x" rows " quad " quad?))))))
+
+(deftest test-tiny-terminals-still-render
+  ;; `composer check-deprecations` runs this too, and fails on any PHP notice.
+  (foreach [[cols rows] [[1 1] [2 2] [1 30] [40 2] [40 15]]]
+    (foreach [settings [{} {:quad true} {:subpixel false} {:debug? true} {:truecolor true}]]
+      (let [frame (frame->string (assoc world :show-map true) (merge stats settings) cols rows)]
+        (is (> (php/strlen frame) 0) (str cols "x" rows " " settings))))))
+
+(deftest test-sub-pixel-off-never-splits-a-cell
+  ;; #332: some terminals draw half-blocks with gaps between rows. Sprites
+  ;; still use them, so this looks at an empty room.
+  (let [room (assoc world :enemies [] :hide-weapon? true)]
+    (foreach [pitch [-0.7 0.0 0.33 1.0]]
+      (foreach [rows [24 25 30]]
+        (let [scene (decode-scene (frame->string (assoc-in room [:player :pitch] pitch) (assoc stats :subpixel false) 80 rows)
+                                  80 (- rows 1))]
+          (is (every? (fn [row] (every? (fn [cell] (= 1 (count (set cell)))) row)) scene)
+              (str "pitch " pitch ", " rows " rows")))))))
 
 (deftest test-low-detail-and-sub-pixel-off-rule-out-2x2-cells
   (foreach [setting [{:fast-walls true} {:subpixel false}]]

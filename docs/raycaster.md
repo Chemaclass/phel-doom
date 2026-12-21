@@ -33,8 +33,8 @@ Returns the raw, uncorrected distance. Hitscan (`combat`) and enemy line-of-sigh
 ## `cast-frame`: all rays at once
 
 ```phel
-(cast-frame world width scale)
-;; => {:dists :hits :sides :hxs :hys :wallxs :floordxs :floordys}
+(cast-frame world width density)
+;; => {:dists :hits :sides :hxs :hys :wallxs}
 ```
 
 Takes the viewport width in terminal columns and a ray `density`. Casts `density` rays per column and returns parallel PHP arrays, one entry per ray. `width` alone sets the field of view; the renderer asks for 2 rays per column when Quad detail is on.

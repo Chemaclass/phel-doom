@@ -8,6 +8,7 @@
   (:require phel-doom.core.engine :refer [cast-frame])
   (:require phel-doom.core.map :refer [cell-secret])
   (:require phel-doom.core.projection :refer [bob-rows pitch-rows])
+  (:require phel-doom.core.state :refer [boss-unlocked?])
   (:require phel-doom.io.render.encode :refer [encode-canvas!])
   (:require phel-doom.io.render.frame-math :refer [collect-enemy-projs layout])
   (:require phel-doom.io.render.glyph-art :refer [emit-layer! paint-text-art!])
@@ -32,17 +33,13 @@
 ;; =====================================================================
 
 (def perf-snapshot
-  "Side-channel for the F3 perf overlay. `render!` writes the latest
-   cast-ms / render-ms / bytes / avg-rle / PHP-mem snapshot into this
-   atom every frame the overlay is on; `frame-stats` reads it on the
-   following frame so the debug row paints last-frame numbers. nil
-   while the overlay is off — gates the paint-debug-row helper out."
+  "Numbers for the F3 overlay. While it is on, `render!` stores each frame's
+   timing, size and memory here and `hud-debug-line` prints them on the next
+   frame. nil until the overlay is first turned on."
   (atom nil))
 
 (defn read-perf-snapshot
-  "Public accessor for the latest perf snapshot written by render!.
-   Called by play.frame-stats so the debug HUD has data to paint on
-   the next frame. Returns nil while the overlay has never been on."
+  "The latest `perf-snapshot`. `play/frame-stats` hands it to the overlay."
   []
   @perf-snapshot)
 
@@ -127,6 +124,20 @@
         (recur (php/+ i 2))))
     out))
 
+(defn- wall-look
+  ;; Everything `paint-walls!` needs to know about surfaces and light.
+  [world stats opts]
+  (merge (wall-surfaces (:theme world) (boss-unlocked? world) (:textured? opts) (:console? opts))
+         {:flat?      (and (not (:textured? opts)) (not (:console? opts)))
+          :filter?    (:filter? opts)
+          :coarse?    (:coarse? opts)
+          :snap?      (:snap? opts)
+          :haze       (php/- (haze-for-lives (or (:lives stats) 0))
+                             (fire-extralight (or (:fire-anim stats) 0.0)
+                                              (or (:fire-anim-duration stats) fire-anim-seconds)))
+          :light-grid (when (:light stats) (:light-grid world))
+          :grid-w     (:width world)}))
+
 (defn- paint-scene
   "Paint and encode the 3D view. Returns
      :ansi     the scene rows, as a string
@@ -144,29 +155,17 @@
                                                                 (php/+ (pitch-rows pitch (php/* 2 vh)) (bob-rows phase bob (php/* 2 vh))))
         colours                                       (ink (:truecolor? opts))
         cast                                          (timed-cast world vw per-cell (:debug? stats))
-        unlocked                                      (and (= :boss (:door-lock world)) (contains? (or (:held-keys world) #{}) :boss))
-        look                                          (merge (wall-surfaces (:theme world) unlocked textured? console?)
-                                                             {:flat?      (and (not textured?) (not console?))
-                                                              :filter?    (:filter? opts)
-                                                              :coarse?    coarse?
-                                                              :snap?      (:snap? opts)
-                                                              :haze       (php/- (haze-for-lives (or (:lives stats) 0))
-                                                                                 (fire-extralight (or (:fire-anim stats) 0.0)
-                                                                                                  (or (:fire-anim-duration stats) fire-anim-seconds)))
-                                                              :light-grid (when (:light stats) (:light-grid world))
-                                                              :grid-w     (:width world)})
-        bloody?                                       (php/> (or (:iframes stats) 0.0) 0.0)
         weapon                                        (when-not (:hide-weapon? world) (weapon-sprite stats vw))
-        canvas                                        (backdrop view (:theme world) console? colours)
+        canvas                                        (backdrop view (:theme world) console? (:snap? opts) colours)
         tops                                          (php/array)
         floors                                        (php/array)
         layer                                         (php/array)
         parts                                         (php/array)]
-    (paint-walls! canvas tops floors view cast look colours)
+    (paint-walls! canvas tops floors view cast (wall-look world stats opts) colours)
     (when (:floor-textured? opts)
       (paint-floor! canvas floors view player coarse? (:filter? opts) colours))
     (when textured?
-      (paint-seams! canvas tops floors view))
+      (paint-seams! canvas tops floors view (:snap? opts)))
     (when console?
       (mark-console-secrets! layer cast tops vw))
     (let [walls   (:dists cast)
@@ -175,8 +174,8 @@
       (if (sprites-enabled?)
         (paint-billboards! canvas view walls projs world (:fx stats) colours)
         (paint-text-art! layer view dists nearest projs world stats))
-      (when bloody?
-        (wash-blood! canvas view (build-blood-cols vw bloody? (:hurt-side stats)) colours))
+      (when (php/> (or (:iframes stats) 0.0) 0.0)
+        (wash-blood! canvas view (build-blood-cols vw true (:hurt-side stats)) colours))
       (when weapon
         (paint-weapon! canvas view weapon stats colours))
       (encode-canvas! parts canvas vw vh per-cell colours (:left panel) (:top panel) (:bottom panel))
@@ -185,8 +184,9 @@
        :dists   dists
        :nearest nearest
        :backing (fn [^int row ^int col]
-                  (php/aget (:bg colours)
-                            (php/aget canvas (php/* per-cell (php/+ (php/* (php/+ (php/* 2 row) 1) vw) col)))))})))
+                  (let [px (php/aget canvas (php/* per-cell (php/+ (php/* (php/+ (php/* 2 row) 1) vw) col)))]
+                    ;; A terminal one row high has no scene at all.
+                    (if (php/=== px nil) "" (php/aget (:bg colours) px))))})))
 
 ;; =====================================================================
 ;; § Overlays
@@ -320,19 +320,14 @@
     (php/implode "" parts)))
 
 (defn- update-perf-snapshot!
-  "Compute the perf snapshot from the just-emitted `frame-str` and the
-   `total-ms` it took, then merge it into `perf-snapshot` (cast-ms was
-   already stashed by the cast). Render-ms is whatever's left after
-   subtracting cast."
-  [^string frame-str ^float total-ms]
-  (let [bytes     (php/strlen frame-str)
-        sgr-count (php/max 1 (php/substr_count frame-str "\e["))
-        cast-ms   (or (get @perf-snapshot :cast-ms) 0.0)]
+  "Store what the frame just drawn cost. `total-ms` includes the cast, whose
+   own time `timed-cast` has already stored."
+  [^string frame ^float total-ms]
+  (let [cast-ms (or (get @perf-snapshot :cast-ms) 0.0)]
     (swap! perf-snapshot merge
            {:cast-ms      cast-ms
             :render-ms    (php/max 0.0 (php/- total-ms cast-ms))
-            :bytes        bytes
-            :avg-rle      (php// bytes sgr-count)
+            :bytes        (php/strlen frame)
             :php-mem      (php/memory_get_usage true)
             :php-mem-peak (php/memory_get_peak_usage true)})))
 

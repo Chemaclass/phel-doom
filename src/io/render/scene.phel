@@ -1,0 +1,356 @@
+;; The 3D scene as pixels: sky, walls and floor painted onto the canvas.
+;;
+;; The canvas is one flat php-array, row-major, two pixel rows per terminal
+;; row and `:per-cell` pixel columns per terminal column. Painters take it by
+;; reference and write in place.
+;;
+;; PERF: these loops run for every pixel of every frame. Keep each binding
+;; value a plain expression - a `cond`, `and` or `let` there compiles to a
+;; closure that copies the whole scope (docs/performance.md).
+(ns phel-doom.io.render.scene
+  (:require phel-doom.core.engine :refer [fov-proj-dist max-depth proj-dist])
+  (:require phel-doom.core.map :refer [cell-door cell-door-blue cell-door-boss cell-door-red cell-door-yellow
+                                       cell-secret cell-switch-off cell-switch-on])
+  (:require phel-doom.core.projection :refer [char-aspect])
+  (:require phel-doom.io.render.ink :refer [blood-by-tone darken-base darken-lip darken-shoulder lit-table ramp-first])
+  (:require phel-doom.io.render.palette :refer [theme-floor-code])
+  (:require phel-doom.io.render.texture :as texture :refer [mip-size]))
+
+(def wall-scale
+  "Pixel rows a one-unit wall spans at distance 1."
+  (php// (php/* 2.0 proj-dist) char-aspect))
+
+(def nearest-depth
+  "Closest distance anything projects at, so a surface in the player's own
+   cell stays finite."
+  0.3)
+
+(defn new-view
+  "Pixel geometry of a frame `vw` x `vh` cells with `per-cell` pixel columns
+   per cell. `shear` moves the horizon down by that many pixel rows (looking
+   up is positive)."
+  [^int vw ^int vh ^int per-cell ^int shear]
+  {:vw       vw
+   :vh       vh
+   :per-cell per-cell
+   :w        (php/* vw per-cell)
+   :h        (php/* 2 vh)
+   :horizon  (php/+ vh shear)})
+
+(defn wall-rows
+  "Pixel rows a one-unit wall spans at perpendicular distance `depth`."
+  [^float depth]
+  (php// wall-scale (php/max nearest-depth depth)))
+
+(defn floor-line
+  "Pixel row where the floor meets a surface at `depth`."
+  [view ^float depth]
+  (php/+ (:horizon view) (php/* 0.5 (wall-rows depth))))
+
+;; ---------------------------------------------------------------------
+;; Backdrop
+;; ---------------------------------------------------------------------
+
+(defn- sky-code [^int y ^int horizon ^int vh]
+  (php/+ ramp-first
+         (php/max 0 (php/min 23 (php/\intval (php/* 23.0 (php/- 1.0 (php// (php/abs (php/- y horizon)) (php/max 1 vh)))))))))
+
+(defn- flat-floor-level
+  ;; Brighter towards the player, with every other terminal row a shade down.
+  [^int y ^int horizon ^int vh ^int levels]
+  (let [near (php// (php/abs (php/- y horizon)) (php/max 1 vh))
+        lit  (if (php/=== 1 (php/& (php/>> y 1) 1)) (php/+ near 0.12) near)]
+    (php/max 0 (php/min (php/- levels 1) (php/\intval (php/* lit (php/- levels 1)))))))
+
+(defn- build-backdrop [view theme console? colours]
+  (let [{:keys [w h vh horizon]} view
+        floor-code               (if console? 2 (theme-floor-code theme))
+        lit                      (lit-table colours)
+        rows                     (php/array)]
+    (loop [y 0]
+      (when (php/< y h)
+        (php/apush rows
+                   (php/array_fill 0 w
+                                   (if (php/< y horizon)
+                                     (php/aget lit (if console? 0 (sky-code y horizon vh)))
+                                     (if console?
+                                       (php/aget lit floor-code)
+                                       (php/aget (php/aget (:fade colours) (flat-floor-level y horizon vh (:levels colours)))
+                                                 floor-code)))))
+        (recur (php/+ y 1))))
+    (php/call_user_func_array "array_merge" rows)))
+
+(def- backdrop-cache (php/array "" nil))
+
+(defn backdrop
+  "A fresh canvas holding sky above the horizon and the level's untextured
+   floor below it. Changes only on resize, look up/down or level load, so the
+   last one is kept."
+  [view theme console? colours]
+  (let [k (php/. (:w view) "x" (:h view) "@" (:horizon view) ":" (:levels colours) ":"
+                 (if console? "console" (theme-floor-code theme)))]
+    (when (php/!== k (php/aget backdrop-cache 0))
+      (php/aset backdrop-cache 1 (build-backdrop view theme console? colours))
+      (php/aset backdrop-cache 0 k))
+    (php/aget backdrop-cache 1)))
+
+;; ---------------------------------------------------------------------
+;; Walls
+;; ---------------------------------------------------------------------
+
+;; How a surface is lit.
+(def- lit-by-distance 0)
+(def- lit-as-beacon 1)   ; doors: distance shading that never drops far
+(def- lit-fully 2)       ; switches and the sealed boss door
+
+(defn- build-surfaces
+  [theme boss-unlocked? textured? console?]
+  (let [textures (php/array)
+        lighting (php/array_fill 0 10 lit-by-distance)
+        wall     (texture/theme-walls theme)
+        put      (fn [code tex-0 tex-1]
+                   [(php/* 2 code) tex-0 tex-1])
+        doors    [cell-door cell-door-blue cell-door-red cell-door-yellow]
+        entries
+        (if console?
+          (let [amber (texture/solid 3)]
+            (concat (map (fn [code] (put code (texture/solid 7) (texture/solid 6))) (range 10))
+                    (map (fn [code] (put code amber amber)) [cell-door cell-door-yellow])
+                    [(put cell-door-blue (texture/solid 4) (texture/solid 4))
+                     (put cell-door-red (texture/solid 1) (texture/solid 1))
+                     (put cell-door-boss (texture/solid (if boss-unlocked? 3 1)) (texture/solid (if boss-unlocked? 3 1)))]))
+          (let [door (if textured? texture/door (texture/solid 130))
+                boss (if boss-unlocked? door (if textured? texture/boss-door (texture/solid 124)))]
+            (concat (map (fn [code] (put code wall wall)) (range 10))
+                    (map (fn [code] (put code door door)) doors)
+                    [(put cell-door-boss boss boss)
+                     (put cell-switch-off texture/switch-off texture/switch-off)
+                     (put cell-switch-on texture/switch-on texture/switch-on)])))]
+    (foreach [[i tex-0 tex-1] entries]
+      (php/aset textures i tex-0)
+      (php/aset textures (php/+ i 1) tex-1))
+    (foreach [code doors] (php/aset lighting code lit-as-beacon))
+    (php/aset lighting cell-door-boss (if boss-unlocked? lit-as-beacon lit-fully))
+    (php/aset lighting cell-switch-off lit-fully)
+    (php/aset lighting cell-switch-on lit-fully)
+    {:textures textures :lighting lighting}))
+
+(def- surfaces-cache (php/array "" nil))
+
+(defn wall-surfaces
+  "Textures and lighting by grid cell code, as `{:textures :lighting}`.
+   Textures are indexed by `2 * code + side` (0 vertical face, 1 horizontal).
+
+   `console?` picks one solid colour per surface for the 16-colour Linux
+   console. `textured?` false keeps doors and switches readable as flat
+   colours; plain walls are then shaded by `:flat?` in `paint-walls!`."
+  [theme boss-unlocked? textured? console?]
+  (let [k (str theme boss-unlocked? textured? console?)]
+    (when (php/!== k (php/aget surfaces-cache 0))
+      (php/aset surfaces-cache 1 (build-surfaces theme boss-unlocked? textured? console?))
+      (php/aset surfaces-cache 0 k))
+    (php/aget surfaces-cache 1)))
+
+(def- flat-greys
+  ;; Untextured stone: one column per shade of the grey ramp.
+  (let [cols (php/array)]
+    (dotimes [i 24] (php/aset cols i (php/array_fill 0 65 (php/+ ramp-first i))))
+    cols))
+
+(defn paint-walls!
+  "Paint each canvas column's wall band. Records its first wall row in
+   `wall-top` and its first floor row in `floor-top`.
+
+   The band keeps its exact projected height, so a wall taller than the
+   screen is cropped rather than squeezed, and the texture slides smoothly
+   instead of jumping a row at a time.
+
+   `look`:
+     :textures :lighting  from `wall-surfaces`
+     :flat?      shade plain walls without a texture
+     :filter?    sample pre-filtered levels on distant walls
+     :coarse?    one sample per terminal row
+     :snap?      align wall edges to whole terminal rows
+     :haze       shade steps towards the fog
+     :light-grid :grid-w  per-cell brightness, or nil"
+  [^:by-ref canvas ^:by-ref wall-top ^:by-ref floor-top view cast look colours]
+  (let [{:keys [w h horizon]}                                                          view
+        {:keys [dists hits sides hxs hys wallxs]}                                      cast
+        {:keys [textures lighting flat? filter? coarse? snap? haze light-grid grid-w]} look
+        fades                                                                          (:fade colours)
+        top-level                                                                      (php/- (:levels colours) 1)
+        level-scale                                                                    (php// top-level 23.0)
+        far                                                                            max-depth
+        scale                                                                          wall-scale
+        nearest                                                                        nearest-depth
+        greys                                                                          flat-greys
+        secret                                                                         cell-secret]
+    (loop [x 0]
+      (when (php/< x w)
+        (let [depth  (php/aget dists x)
+              hit    (php/aget hits x)
+              side   (php/aget sides x)
+              kind   (php/aget lighting hit)
+              tall   (php// scale (php/max nearest depth))
+              top    (php/- horizon (php/* 0.5 tall))
+              bottom (php/+ top tall)
+              y0     (php/max 0 (php/min h (if snap?
+                                             (php/* 2 (php/\intval (php/\round (php/* 0.5 top))))
+                                             (php/\intval (php/\ceil (php/- top 0.5))))))
+              y1     (php/max y0 (php/min h (if snap?
+                                              (php/* 2 (php/\intval (php/\round (php/* 0.5 bottom))))
+                                              (php/\intval (php/\ceil (php/- bottom 0.5))))))
+              ;; 0..23 brightness: lifted mid-range, vertical faces brighter.
+              lit    (php/+ (php/* 23.0 (php/pow (php/- 1.0 (php/min 1.0 (php// depth far))) 0.6))
+                            (if (php/=== side 0) 3.0 0.0))
+              bias   (php/- (if light-grid
+                              (php/aget light-grid (php/+ (php/* (php/aget hys x) grid-w) (php/aget hxs x)))
+                              0)
+                            haze)
+              level  (if (php/=== kind 0)
+                       (php/max 0 (php/min top-level (php/\intval (php/* level-scale (php/max 0.0 (php/+ (php/min 23.0 lit) bias))))))
+                       (if (php/=== kind 1)
+                         (php/min top-level (php/\intval (php/* level-scale (php/+ 3.0 (php/max 8.0 (php/min 21.0 lit))))))
+                         top-level))
+              plain? (if flat? (php/=== kind 0) false)
+              size   (if plain? 64 (if filter? (mip-size (php// 64.0 tall)) 64))
+              u      (php/& (php/+ (php/\intval (php/* (php/aget wallxs x) size))
+                                   ;; A secret wall runs half a tile out of step.
+                                   (if (php/=== hit secret) (php/>> size 1) 0))
+                            (php/- size 1))
+              texels (if plain?
+                       (php/aget greys (php/\intval (php// level level-scale)))
+                       (php/aget (php/aget (php/aget textures (php/+ (php/* 2 hit) side)) size) u))
+              fade   (php/aget fades (if plain? top-level level))
+              step   (php// size tall)]
+          (php/aset wall-top x y0)
+          (php/aset floor-top x y1)
+          (if coarse?
+            (loop [y y0 i (php/+ (php/* y0 w) x)]
+              (when (php/< y y1)
+                ;; Sample just past the middle of the cell. At the horizon the
+                ;; exact middle is a texel edge, and rounding would pick a
+                ;; side differently per platform.
+                (php/aset canvas i
+                          (php/aget fade (php/aget texels (php/max 0 (php/min size (php/\intval (php/* step (php/- (php/+ (php/| y 1) 0.01) top))))))))
+                (recur (php/+ y 1) (php/+ i w))))
+            (loop [y y0 i (php/+ (php/* y0 w) x) v (php/* step (php/- (php/+ y0 0.5) top))]
+              (when (php/< y y1)
+                (php/aset canvas i (php/aget fade (php/aget texels (php/\intval v))))
+                (recur (php/+ y 1) (php/+ i w) (php/+ v step))))))
+        (recur (php/+ x 1))))))
+
+;; ---------------------------------------------------------------------
+;; Floor
+;; ---------------------------------------------------------------------
+
+(defn paint-floor!
+  "Paint the ground plane below every wall.
+
+   Along a screen row the ground moves in a straight line at constant speed,
+   so a pixel costs two additions and one texture read. `coarse?` samples once
+   per terminal row; `filter?` uses pre-filtered levels far away."
+  [^:by-ref canvas floor-top view player coarse? filter? colours]
+  (let [{:keys [w h vw per-cell horizon]} view
+        {:keys [x y angle]}               player
+        fades                             (:fade colours)
+        top-level                         (php/- (:levels colours) 1)
+        level-scale                       (php// top-level 23.0)
+        mips                              texture/floor-mips
+        far                               max-depth
+        eye                               (php/* 0.5 wall-scale)
+        cos-a                             (php/cos angle)
+        sin-a                             (php/sin angle)
+        spread                            (fov-proj-dist vw)
+        ;; Ground covered at distance 1: the left screen edge, then per pixel.
+        left                              (php// (php/* -0.5 vw) spread)
+        along                             (php// 1.0 (php/* per-cell spread))
+        base-x                            (php/- cos-a (php/* sin-a left))
+        base-y                            (php/+ sin-a (php/* cos-a left))]
+    (loop [row (php/max horizon (php/min floor-top))]
+      (when (php/< row h)
+        (let [below  (php/- (if coarse? (php/+ 1.0 (php/& row -2)) (php/+ row 0.5)) horizon)
+              depth  (if (php/> below 0.0) (php/min far (php// eye below)) far)
+              ;; Four shades under a wall at the same distance: lit at a
+              ;; grazing angle, the ground reads as shadowed.
+              level  (php/max 0 (php/min top-level
+                                         (php/\intval (php/* level-scale
+                                                             (php/- (php/* 23.0 (php/pow (php/- 1.0 (php// depth far)) 0.6)) 4.0)))))
+              ;; Texels between neighbours: across the row, and down to the
+              ;; next one, which grows with the square of the distance.
+              across (php/* 64.0 (php/* depth along))
+              down   (php/* 64.0 (php// (php/* depth depth) eye))
+              size   (if filter? (mip-size (php/sqrt (php/* across down))) 64)
+              mask   (php/- size 1)
+              texels (php/aget mips size)
+              fade   (php/aget fades level)
+              reach  (php/* depth size)
+              step-x (php/* reach (php/* along (php/- 0.0 sin-a)))
+              step-y (php/* reach (php/* along cos-a))]
+          (loop [col 0
+                 i   (php/* row w)
+                 gx  (php/+ (php/* x size) (php/* reach base-x))
+                 gy  (php/+ (php/* y size) (php/* reach base-y))]
+            (when (php/< col w)
+              (when (php/>= row (php/aget floor-top col))
+                (php/aset canvas i
+                          (php/aget fade
+                                    (php/aget texels
+                                              (php/+ (php/* (php/& (php/\intval gy) mask) size)
+                                                     (php/& (php/\intval gx) mask))))))
+              (recur (php/+ col 1) (php/+ i 1) (php/+ gx step-x) (php/+ gy step-y)))))
+        (recur (php/+ row 1))))))
+
+;; ---------------------------------------------------------------------
+;; Finishing passes
+;; ---------------------------------------------------------------------
+
+(defn paint-seams!
+  "Trace where walls meet the floor and the sky with a dark line, softer a
+   row either side of the floor seam. Skips edges that are off screen."
+  [^:by-ref canvas wall-top floor-top view]
+  (let [{:keys [w h]} view
+        base          darken-base
+        shoulder      darken-shoulder
+        lip           darken-lip]
+    (loop [x 0]
+      (when (php/< x w)
+        (let [y0   (php/aget wall-top x)
+              y1   (php/aget floor-top x)
+              tall (php/- y1 y0)]
+          (when (php/> tall 2)
+            (when (php/< y1 h)
+              (let [i      (php/+ (php/* (php/- y1 1) w) x)
+                    wall   (php/aget canvas i)
+                    ground (php/aget canvas (php/+ i w))
+                    above  (php/aget canvas (php/- i w))]
+                (php/aset canvas i (php/+ (php/- wall (php/& wall 255)) (php/aget base (php/& wall 255))))
+                (php/aset canvas (php/+ i w) (php/+ (php/- ground (php/& ground 255)) (php/aget shoulder (php/& ground 255))))
+                (when (php/> tall 8)
+                  (php/aset canvas (php/- i w) (php/+ (php/- above (php/& above 255)) (php/aget shoulder (php/& above 255)))))))
+            (when (php/> y0 0)
+              (let [i    (php/+ (php/* y0 w) x)
+                    edge (php/aget canvas i)]
+                (php/aset canvas i (php/+ (php/- edge (php/& edge 255)) (php/aget lip (php/& edge 255))))))))
+        (recur (php/+ x 1))))))
+
+(def- wash-threshold 0.4)
+
+(defn wash-blood!
+  "Turn the columns inside the damage band red, keeping their brightness, so
+   the hit reads without hiding what is there. `blood-cols` holds an intensity
+   per terminal column (see sprites/build-blood-cols)."
+  [^:by-ref canvas view blood-cols colours]
+  (let [{:keys [w h per-cell]} view
+        tone                   (:tone colours)
+        lit                    (lit-table colours)
+        reds                   blood-by-tone
+        threshold              wash-threshold]
+    (loop [x 0]
+      (when (php/< x w)
+        (when (php/> (php/aget blood-cols (php/intdiv x per-cell)) threshold)
+          (loop [y 0 i x]
+            (when (php/< y h)
+              (php/aset canvas i (php/aget lit (php/aget reds (php/aget tone (php/aget canvas i)))))
+              (recur (php/+ y 1) (php/+ i w)))))
+        (recur (php/+ x 1))))))

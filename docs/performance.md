@@ -1,6 +1,6 @@
 # Performance
 
-The loop is `input -> step -> cast -> render`. Render dominates because it visits every terminal cell per frame (cols x rows). Cast takes a small fraction; the step takes more than cast but less than render.
+The loop is `input -> step -> cast -> render`. Render dominates because it paints every pixel and sends every terminal cell each frame. Cast takes a small fraction; the step takes more than cast but less than render.
 
 The largest gains came from replacing persistent, generic Phel operations in code that runs thousands of times per frame. Read [Rules for the hot path](#rules-for-the-hot-path) and [Tried and rejected](#tried-and-rejected-do-not-retry) before optimising.
 
@@ -14,10 +14,11 @@ Absolute timings vary by machine. The local PHP CLI runs without OPcache or JIT.
 
 | row | what it times |
 |---|---|
-| `cast-120`, `cast-240` | `cast-frame` alone |
+| `cast-120`, `cast-240` | `cast-frame` alone, one ray per column |
 | `step-120` | `tick-world`, a quiet frame |
 | `step-fire-120` | `tick-world` with `:fire true` |
-| `frame-120x30`, `frame-180x45`, `frame-240x60` | the whole `frame->string` |
+| `frame-120x30`, `frame-180x45`, `frame-240x60` | the whole `frame->string`, one pixel per column, no texture filter |
+| `shipped-120x30`, `shipped-240x60` | the same with the default video settings: 2x2 detail and the filter |
 
 `tests/bench/phel-costs-bench.phel` tracks primitives used by the hot paths: map writes, `def` reads, equality and grid access. If a compiler upgrade makes a primitive free, its workaround can be removed.
 
@@ -61,7 +62,7 @@ Never set the flags by hand with `env $vars cmd`. zsh does not word-split an unq
 
 Some wins are invisible in milliseconds and visible in the build. Run `composer build`, then:
 
-- **Closure count.** `grep -c 'function() use(' out/phel_doom/io/render/main.php` must not grow against a same-environment main build. On phel 0.53 and PHP 8.5 (2026-09-24) it reads 21 for `main.php`, 11 for `hud.php`, 0 for `core/engine.php`. The count varies by compiler version, so compare builds, not fixed numbers. None may sit inside a per-cell `while` loop.
+- **Closure count.** `grep -c 'function() use(' out/phel_doom/io/render/<module>.php` must not grow against a same-environment main build. On phel 1.0 and PHP 8.6 (2026-12-21) it reads 4 for `main.php`, 2 for `scene.php`, 11 for `hud.php`, and 0 for `encode.php` and `core/engine.php`. The count varies by compiler version, so compare builds, not fixed numbers. None may sit inside a per-pixel, per-column or per-cell `while` loop.
 - **Map lowering.** `grep -c '->find(' out/phel_doom/core/<module>.php` confirms `^map` tags took effect.
 - **Byte identity.** A render change must keep the golden `test-frame-bytes-pinned` hashes. Their fixture has no on-screen enemy, so a change near sprites or overlays also needs an md5-per-frame sweep across modes, positions and angles.
 - **Full suite for `^:pure`.** An inliner bug once crashed only on physics, AI and projectile paths. The render hashes stayed green.
@@ -70,40 +71,39 @@ Some wins are invisible in milliseconds and visible in the build. Run `composer 
 
 - **Two step rows, on purpose.** Every rev starts from the same world, so `step-fire-120` re-resolves a shot every rev (the cooldown never advances). A row that never fires misses the most expensive thing the step does. Quoting either alone is how a 2x difference gets written down as fact.
 - **Per-frame caches are invisible to the bench.** Each rev starts from a pristine world, so a cache across frames never warms. Measure those by threading a world through a few hundred frames, as the game does.
-- **Fixed-viewport rows never exercise resize, pitch or pixel-doubling changes.** A memo keyed on those needs its own sweep.
+- **The camera never moves.** Every rev draws the same picture, so a cache keyed on picture content always hits. One such cache cut a still frame by 28% and then made play four times slower ([Tried and rejected](#tried-and-rejected-do-not-retry)). Confirm any cache with a few hundred moving frames.
+- **Fixed-viewport rows never exercise resize or pitch changes.** A memo keyed on those needs its own sweep.
+- **`phel profile` breaks painters that take the canvas by reference.** It wraps every fn in one that passes arguments by value, so their writes are lost and the frame fails. Time the stages one by one instead.
 - **Live numbers:** press **F3** in game for the cast/render split, bytes emitted, PHP memory and RLE compression. The overlay costs nothing when off.
 
 ## Measured numbers
 
-`composer bench` on 2026-09-24: phel 0.53, PHP 8.5, no JIT, M-series laptop.
+A scripted walk through level 3 with enemies in view, CPU time per frame, median of 150 to 300 frames (60 at 400x100). Both versions ran at the same time on the same busy laptop (2026-12-21, phel 1.0, PHP 8.6, no JIT). "Before" is the renderer that built escape strings cell by cell.
 
-| row | mean |
-|---|---|
-| `cast-120` | 0.055 ms |
-| `cast-240` | 0.095 ms |
-| `step-120` | 0.31 ms |
-| `step-fire-120` | 0.47 ms |
-| `frame-120x30` | 4.3-4.5 ms |
-| `frame-180x45` | 7.9 ms |
-| `frame-240x60` | 12.6 ms |
+| size | before | now, one pixel per column | now, default 2x2 detail |
+|---|---|---|---|
+| 120x30 | 9.7 ms, 42.8 KB | 2.7 ms, 20.4 KB | 3.6 ms, 22.0 KB |
+| 240x60 | 27.6 ms, 124.0 KB | 5.5 ms, 67.0 KB | 8.0 ms, 71.0 KB |
+| 400x100 | 25.0 ms, 167.7 KB (at half resolution) | - | 15.6 ms, 133.9 KB |
 
-The frame rows include the cast. At 120x30 render is ~98% of the frame, and the step adds 7-11% on top of it.
+The step adds about 0.9 ms at any size.
 
 ### Where the frame time goes
 
-`tools/bench-flags.sh` at 120x30 (2026-08-17, phel 0.50, frame 5.75 ms):
+Best of 12 batches per stage, default settings, one still frame of the same scene (2026-12-21). The parts do not add up exactly, because each is timed on its own.
 
-| Feature removed | frame | share |
+| stage | 120x30 | 240x60 |
 |---|---|---|
-| baseline | 5.75 ms | - |
-| wall texture (`PHEL_DOOM_FLAT_WALLS=1`) | 3.39 ms | 41% |
-| floor cast (`PHEL_DOOM_FLAT_FLOOR=1`) | 4.79 ms | 17% |
-| sub-pixel sampling (`PHEL_DOOM_NO_SUBPIXEL=1`) | 4.87 ms | 15% |
-| texture filter ON (`PHEL_DOOM_TEXMIP=1`) | 5.80 ms | -1% |
+| `cast-frame`, two rays per column | 0.24 ms | 0.39 ms |
+| walls | 0.39 ms | 0.98 ms |
+| floor | 0.37 ms | 1.47 ms |
+| edges, sprites and weapon | 0.34 ms | 0.46 ms |
+| encoding | 0.66 ms | 2.02 ms |
+| minimap | 0.18 ms | 0.18 ms |
+| options, projections, overlays, joining the string | 0.78 ms | 1.46 ms |
+| whole frame | 2.96 ms | 6.96 ms |
 
-The shares overlap and do not sum: flat walls subsume the floor cast, and sub-pixel sampling is what makes texture sampling expensive. The table predates the #526 wall-band pass (-6% at 120x30). Use it for ranking. **The wall texture is the biggest line in the frame.** A 10% win there beats deleting the floor cast outright.
-
-Inside the 41% (same method, 5.50 ms baseline): fast walls, one texel per interior cell (`PHEL_DOOM_FLAT_WALLTEX=1`), buy only 9 points. The other 32 are machinery the textured path needs and the flat path skips: the per-column `tex-u` / `tex-level` / `tex-sz` / `tex-px` buffers, the seam and silhouette branches, and the per-cell dispatch between them. Attack the structure, not the sample math. Three sample-math attempts are recorded under [Tried and rejected](#tried-and-rejected-do-not-retry).
+Encoding is the biggest line on a big screen, and the floor comes next. Both are a handful of array reads per pixel, so attack the number of reads.
 
 ### Inside the step
 
@@ -130,39 +130,36 @@ Resolve the compass target once per frame. The cardinal highlight and relative d
 
 ### No statement-forms in hot-loop binding values (the closure tax)
 
-The biggest win in the project: 4-10x whole-frame. Phel compiles a `let` binding whose VALUE is a statement-form (`cond`, `and`, `or`, a `let`, a `when`, a `loop`) into an immediately-invoked PHP closure. Its `use(...)` list captures EVERY local in scope, and PHP copies each one in on every call. In `frame->string`'s setup that is ~500 variables. In the per-cell loop of `emit-scene-px1` / `emit-scene-px2` it is the ~70-param scene scope. Measured in isolation: 7 such closures per cell at 200x45 cost ~168 ms/frame; the same work through a plain array register costs ~0.4 ms.
+The biggest win in the project: 4-10x whole-frame. Phel compiles a `let` binding whose VALUE is a statement-form (`cond`, `and`, `or`, a `let`, a `when`, a `loop`) into an immediately-invoked PHP closure. Its `use(...)` list captures EVERY local in scope, and PHP copies each one in on every call. Measured in isolation: 7 such closures per cell at 200x45 cost ~168 ms/frame; the same work through a plain array register costs ~0.4 ms.
 
-The per-cell loops follow a strict shape:
+The per-pixel, per-column and per-cell loops follow a strict shape:
 
-- Every per-cell binding value is a PURE expression: arithmetic, `aget`, a fn call, an `if` with expression branches. These compile inline.
-- Branching work writes its result into a small pre-allocated php-array register (`cell-reg`, `pack-reg`, `hit-reg`) from conds in STATEMENT position, then reads it back with one `aget`.
+- Every binding value is a PURE expression: arithmetic, `aget`, a fn call, an `if` with expression branches. These compile inline.
+- Branching work writes its result into a small pre-allocated php-array register (`hit-reg` in the cast) from conds in STATEMENT position, then reads it back with one `aget`.
 - `and` / `or` in a binding value closure-compile too. Rewrite them as nested `if`s, or move them into a plain fn call.
-- Row-constant work (gradient rows, floor-cast row terms, `row * vw`) hoists into a per-row `let` outside the column loop.
+- Row-constant work (floor distance, fog level, texture size) hoists into a per-row `let` outside the column loop.
 
-The rule covers every per-cell or per-column loop, not only the scene emitters. The cast loop has been closure-free since #345 moved the DDA march and `wallx` into `hit-reg`. The minimap's `hud/sample-cell`, `hud/block-has-wall?` and `block-visited?` each ran a nested `loop` in a binding value per minimap cell; flattened to ONE loop over both axes they carry no closures (`sample-cell` self time -43%, `minimap-rows` -17%).
-
-Result of the original fix (#192, 2026-06, 3-enemy corridor, ms/frame, byte-identical over a 24-config md5 matrix):
-
-| Viewport | before | after | speedup |
-|---|---|---|---|
-| 80x24 full detail | 26.7 | 7.1 | 3.8x |
-| 120x30 full detail | 44.7 | 8.9 | 5.0x |
-| 200x45 full detail | 114.0 | 13.6 | 8.4x |
-| 240x60 full detail | 180.4 | 17.4 | 10.4x |
-| 240x60 pixel-doubled | 56.7 | 12.9 | 4.4x |
-| 300x80 pixel-doubled | 87.6 | 17.3 | 5.1x |
+Taking the closures out made the whole frame 3.8x faster at 80x24 and 10.4x at 240x60 (#192, 2026-06).
 
 Check for regressions with the closure count in [Structural checks](#structural-checks).
 
-### Phel/PHP closure gotcha in the emitter
+### Writing into an array across functions
 
-The same compilation rule affects correctness. A `buf-push` or `php/aset` inside a let-binding value runs inside an IIFE closure. PHP `use` copies arrays, so the write is lost. Keep binding values as reads and put mutation in statement position before `recur`. PHP arrays also pass by value across function boundaries: scene emitters return `[parts center-cap]`, and the caller rebinds both.
+PHP arrays pass by value, and closures copy what they capture, so a write can land on a copy and vanish without an error. Two shapes work:
+
+- **By reference.** A `^:by-ref` parameter compiles to `&$canvas`, and the painter writes in place. Pass a local variable, in statement position. Inside the function, a `foreach`, `cond` or `let` in tail position still compiles to a closure that copies the array: end such a function with `nil`. The billboard collectors in `sprites.phel` do.
+- **Threaded.** The function returns the array and the caller uses what comes back. Pass it along with `->` so there is only ever one reference: a second name for the same array makes PHP copy all of it on the next write.
+
+Keep binding values as reads, and put mutation in statement position before `recur`. `tests/io/sprites-test.phel` draws one of everything, which catches a painter whose writes are lost.
 
 ### Direct PHP ops and native arrays
 
 Unspecialised Phel ops cost a type check. Hot loops use `php/+`, `php/<`, `php/aget`, `php/===`: `$a + $b`, `$arr[$k]`, no dispatch.
 
-- **`:pgrid`.** `new-world` builds a PHP-array twin of the grid, `(to-array (map to-array grid))`. The raycaster and minimap subscript it directly. `state/rebuild-pgrid` keeps `:grid` and `:pgrid` in sync. `:light-grid` is a sibling twin updated by the same hook. Room lighting adds one `php/aget` per COLUMN, never per texel (+0.5% render at 120x30, +2.5% at 180x40, only with the opt-in `:light` setting).
+- **Casts and appends.** `php/\intval` compiles to an `(int)` cast, `php/intval` to a function call (7 ns against 14 ns). `php/apush` compiles to `$a[] = $v`, `php/array_push` to a call (7 ns against 19 ns).
+- **Baked pixels are `#php[...]` literals.** Each texel read of a persistent vector is a method call.
+
+- **`:pgrid`.** `new-world` builds a PHP-array twin of the grid, `(to-array (map to-array grid))`. The raycaster and minimap subscript it directly. `state/rebuild-pgrid` keeps `:grid` and `:pgrid` in sync. `:light-grid` is a sibling twin updated by the same hook. Room lighting adds one `php/aget` per COLUMN, never per texel.
 - **Inline `?? 1` subscripts** replace `engine/cell-at` at every former call site (#354): the cast column loop, `cast-ray` and `los-clear?`.
 
 #### Flat distance arrays from cast-frame
@@ -173,23 +170,22 @@ Unspecialised Phel ops cost a type check. Hot loops use `php/+`, `php/<`, `php/a
 
 Anything that does not change per cell is computed once, at the coarsest level it can live at.
 
-- **Shade tables.** A 24-step grayscale is baked at load; per-cell shade is one `php/aget`. `shade-code-table` holds the codes as strings for half-block edge composition. The fog LUTs (`tex-fade-table`, `build-themed-gradient`) bake the tinted filmic fade at load, so the hot path stays one nested `aget`.
-- **Per column.** `compute-wall-shades` computes each column's shade strings, `tex-*` buffers and `:wall-h` once. The row loop reads them with one `aget` (40x fewer shade computations at 180x40).
-- **Per frame.** The world's theme selects one set of precomputed wall textures before the column loop. `frame-gradients` caches the sky and floor gradients, sub-row sky codes and floor-cast tables by `(vh, pr, sub-vh, pr-sub)` and floor tint. A change to any of these values rebuilds the cache.
-- **Per width.** `offset-tables-for` caches per-width `[col -> offset]` and `[col -> cos(offset)]` arrays, so `cast-frame` reads two `aget`s instead of trig per column.
-- **Globals captured once.** A reference to a module-level `def` compiles to `\Phel::getDefinition(ns, name)` on every read. `frame->string` binds each hot global (`tex-fade-table`, `bg-cell-cache`, `seam-darken-*`) once in its frame-level `let`, so inner references become PHP locals (-5.9% at 180x40).
-- **Cell strings.** The 2-colour `halfblock` cache (`half-cell-cache` in `frame_math.phel`) returns a pre-baked `\e[..m▀` string per colour pair. Building that string per cell instead costs ~+50%.
-- **Shared projections.** `collect-enemy-projs` runs once per frame; `paint-enemy-hp-flashes` and the full-detail `paint-face-overlay` reuse its `enemy-projs`. Pixel-doubled mode keeps its own `svw`-scoped call, because projecting at `svw` rounds differently from halving a full-width column.
+- **Colour tables.** `ink.phel` bakes the fog fade (level -> code -> pixel), both escape fragments of every pixel and its brightness at load. A shaded texel is two `php/aget`s.
+- **Shrunk textures** are averaged at load, and turned into columns for the walls, so a wall loop walks one small array.
+- **Linear stepping.** Along a wall column the texture row, and along a floor row the map position, change by a constant. Adding it costs less than working the position out again.
+- **Per frame.** `backdrop` keeps the sky and plain ground until the size, view tilt or theme changes, and `wall-surfaces` the textures per grid code. The minimap keeps its floor plan until the player enters a new cell.
+- **Per width.** `offset-tables-for` caches `[ray -> offset]` and `[ray -> cos(offset)]` per width and ray density, so `cast-frame` reads two `aget`s instead of trig per ray.
+- **Globals captured once.** A reference to a module-level `def` is a registry lookup on every read. Bind hot globals once, outside the loop, so inner references become PHP locals.
+- **Shared projections.** `collect-enemy-projs` runs once per frame. Sprites, HP digits and attack marks read the same list.
 
 ### `php/.` for hot string building, not `str` (phel 0.50)
 
 `str` is a runtime `phel.core` call plus one `val-to-str` per argument. Since phel 0.50 it lowers to a native `.` chain, but ONLY when every non-literal argument is statically a `string`. One int argument keeps the whole call at runtime, and almost every cell builder concatenates a colour code.
 
-- **Pre-bake the SGR fragment.** `palette/fg-cache`, `bg-cache` and `block-cache` hold `\e[38;5;<n>m`, `\e[48;5;<n>m` and `\e[38;5;<n>m█` for all 256 codes. `weapon-row-string` and `enemy-sprite-cell` index those.
-- **Write `php/.` where the fragments are already strings**, as in the seam-cell builders of `compute-wall-shades`.
-- `enemy-sprite/quadrant-glyph` is a php-array indexed by the 2x2 mask: one `aget` instead of a `get` on a Phel map.
+- **Pre-bake the SGR fragment.** The ink's `:fg` and `:bg` tables hold the escape of every colour.
+- **Write `php/.` where the fragments are already strings.**
 
-Measured over 200 frames (2026-08-16): `str` calls per frame 874 -> 113, `weapon-row-string` 84.5 -> 18.5 us/call, `compute-wall-shades` 874.7 -> 336.9 us/call. Whole frame -8.4% at 120x30, -5.7% at 240x60.
+Measured on 2026-08-16: whole frame -8.4% at 120x30, -5.7% at 240x60.
 
 Do not replace `str` with `php/.` for a float, bool or nil. PHP renders them differently (`1.0` -> `"1"`, `true` -> `"1"`, nil -> `""`). Integers and strings are safe.
 
@@ -257,13 +253,13 @@ Two compiler facts shape this:
 
 ### Output
 
-#### Run-length encoding
+#### Send only what changes
 
-Consecutive same-colour cells coalesce: one escape, N spaces. That cuts output 5-10x on monochrome rows. Runs of identical ▀ cells repeat the bare glyph, since the SGR state persists.
+The encoder remembers the terminal's current colours and sends an escape only for the half that differs, or none when the inverse glyph will do. That is 27% to 39% fewer bytes than a full colour pair per run ([rendering.md](rendering.md#how-a-frame-is-drawn)).
 
 #### Skip the minimap region
 
-The minimap rewrites the top-right region via cursor positioning after the row loop. The scene loop emits a cheap placeholder for cells there (bounds from `mini-col0` and `visible-mh`) and skips their blood and shade work.
+The minimap paints the top-right region through cursor moves. The encoder leaves those cells out.
 
 #### Alt screen buffer + cursor-home redraw
 
@@ -274,8 +270,8 @@ Alt screen plus cursor home each frame, no clear. The terminal overwrites in pla
 PHP deprecates implicit lossy float-to-int conversion. Hot-path numeric args carry explicit `^float` tags so Phel does not infer int, as in `ms-since`:
 
 ```phel
-(defn- ms-since [^float t-then ^float t-now]
-  (php/intval (php/* (php/- t-now t-then) 1000)))
+(defn ms-since [^float t-then ^float t-now]
+  (php/round (php/* (php/- t-now t-then) 1000.0) 3))
 ```
 
 ### Rule for march changes
@@ -286,7 +282,7 @@ The DDA march runs for every column of every frame, crossing ~5-8 cells per ray 
 
 ### PHP runtime: OPcache + JIT
 
-OPcache caches parsed bytecode, so startup does not re-parse `vendor/phel-lang/`. Enable it. The JIT does not speed up this loop: opcache plus tracing JIT measured ~0% on the render (2026-06), and the built artifact was no faster than `phel run`. The loop is call-, array- and string-heavy, and the generated PHP is the same either way.
+OPcache caches parsed bytecode, so startup does not re-parse `vendor/phel-lang/`. Enable it. The tracing JIT buys about 10% on the render (2026-12: 3.90 -> 3.49 ms at 120x30, 9.05 -> 8.15 ms at 240x60). The loops are array reads and small integer math, which the interpreter already runs close to its limit, and the built artifact is no faster than `phel run`.
 
 ```ini
 opcache.enable=1
@@ -301,32 +297,25 @@ opcache.jit=tracing
 
 Verify with `php -r 'var_dump(opcache_get_status()["jit"] ?? "no jit");'`. If you bench with JIT on, measure at frame >= 60, after traces compile. The repo-root Dockerfile does NOT configure OPcache or JIT.
 
-### Big screens: uniform cadence + crisp walls
+### Big screens
 
-`src/core/perf.phel` holds the frame-loop constants:
+The loop aims for ~120 fps at every terminal size (`perf/frame-seconds`, see [game-loop.md](game-loop.md#frame-timing)). Render cost grows slower than the cell count.
 
-- **Cadence.** `standard-frame-us` is 8333 (~120 fps) at every terminal size. It is a ceiling: framerate tracks render capability below it, and the per-iteration sleep floors at `min-yield-us`. Every input feel constant is stored in seconds or per-second units, so the cap can move without changing input feel.
-- **Render scale.** `standard-scale` is 1 (one ray per output column) at every size, so wide terminals get crisp walls. The pixel-doubled path passes `2` to `cast-frame` directly, not through `render-scale`.
-
-Render cost scales ~linearly with cell count, so the strongest lever left is fewer cells. The game **auto-calibrates a pixel scale** (see [game-loop.md](game-loop.md), `auto-pixel-scale`). It measures `auto-cal-frames` full-detail frames under the intro splash. When the minimum render-ms exceeds `auto-target-frame-ms` (24 ms) AND the terminal is a big screen (area beyond 200x45, `big-screen?`), it locks pixel scale 2: the scene renders at half resolution and each scene cell paints a 2x2 block, ~4x cheaper. The game always fills the terminal. At or below 200x45 it never pixel-doubles: detail wins over framerate there. Since the closure-tax fix, full detail holds 24 ms up to roughly 240x60 on the reference machine, so pixel-doubling engages only on huge terminals or slow hardware. `--max-cols=0` forces full detail; `--max-cols=N` sets a manual cap.
-
-Pixel-doubling keeps framing, FOV and sprite sizes: the cast runs at the full width with scale 2 (`compact-cast-2`), every `proj-dist`-derived quantity is halved via an explicit `pd` parameter, and each scene cell still samples four vertical sub-texels. Only the horizontal texel doubles. See [rendering.md](rendering.md#pixel-doubled-mode-auto-big-screens-on-slow-machines).
-
-Half-block sub-pixel rendering costs +2% CPU against flat cells (2026-06, pre-closure-fix absolutes; the ratio held) and +47% to +71% bytes per frame from denser SGR and less RLE coalescing. That is an I/O cost. Cap it with `--max-cols` on ultra-wide terminals.
+Every terminal gets full detail. An older version measured the first frames and dropped huge terminals to half resolution. Full detail is now cheaper than that mode was (400x100: 15.6 ms against 25.0 ms), so the mode and its calibration are gone. On a slow machine or link, turn off Quad detail (25% to 30% less CPU), turn on Low detail (a quarter fewer bytes on top), or cap the size with `--max-cols`.
 
 ### Resize sampling (issues #280, #459)
 
 `term-size` forks and execs `stty size`, outside the measured frame budget. The game loop samples it only when SIGWINCH fires (`sample-size?`, #459) plus frame 0. The menu and end-screen loops, and any build without ext-pcntl, fall back to `poll-size?`: frame 0, then every `resize-poll-frames` (12) frames, reusing the last `[rows cols]` in between. See [game-loop.md](game-loop.md#resize-sigwinch-not-polling-issue-459).
 
-### View bob and the gradient memo (issue #411)
+### View tilt and the backdrop
 
-Head bob adds a walk-cycle term to `pr`, the `frame-gradients` memo key, so View bob plus movement rebuilds the gradients more often. Worst case, `pr` flipping every frame: **+0.04 ms at 120x30, +0.28 ms at 180x40**. `bob-rows` quantises to whole rows, so the real rate is a few rebuilds per bob cycle. View bob defaults off. The bob term is baked into `pr` at the two `pitch-rows` sites; decoupling it from the memo key would add hot-path complexity for no measurable win.
+Looking up or down and head bob move the horizon, which rebuilds the backdrop: 0.18 ms at 120x30 and 0.40 ms at 240x60 on each frame it moves.
 
 ### Memory
 
-The renderer uses lazy memos for half-block and truecolor cells, background cells, per-width offset tables and gradient bundles. A cache whose keys keep changing can grow every frame until a long session reaches the memory limit.
+The renderer keeps single-slot memos (backdrop, wall surfaces, minimap plan) and per-width ray tables. A cache whose keys keep changing can grow every frame until a long session reaches the memory limit.
 
-Measured with the player walking and turning (2026-08-17): **flat at 1130 frames in 256-colour and truecolor modes**. Baseline ~63 MB of baked tables; peak 63.5 MB at 120x30, 67.6 MB at 400x100. A default 128M `memory_limit` has room. `tests/io/render-memory-test.phel` runs 400 moving frames after a 30-frame warmup with a 256 KB budget, which catches a leak of ~640 bytes per frame.
+Peak memory over a few hundred moving frames (2026-12-21): 66 MB at 120x30 and 240x60, 72 MB at 400x100 or with Truecolor. A default 128M `memory_limit` has room. `tests/io/render-memory-test.phel` runs 400 moving frames after a 30-frame warmup with a 256 KB budget, which catches a leak of ~640 bytes per frame.
 
 ## Tried and rejected (do not retry)
 
@@ -334,17 +323,14 @@ Each entry includes its deciding measurement. Revisit it only if the stated cond
 
 - **`^vector` tags on the enemy loops (Phel 0.53).** On a `^vector` local, `(count v)` compiles to `->count()` and `(nth v i)` to `->get()`, skipping the generic dispatch. Tagging `target-index`, `closest-attacker`, `rear-attacker?`, `beam-impact`, `splash`, `pierce` and the spread pair: `step-120` +1.4%, `step-fire-120` +0.2%, mixed signs over 5 pairs. A level holds a dozen or so enemies, so the loop overhead is not a cost, and the tag adds a `TypeError` if a non-vector ever arrives. Revisit if enemy counts grow by an order of magnitude.
 
-- **Inlining the `halfblock` memo call.** Saves 18.6 ns per cell (40.3 vs 21.7 ns over 2M iterations): 0.067 ms per frame at 120x30, 1.2%, under the bench's ±4% rstdev. Not worth reaching into another namespace's private cache.
-- **Hoisting the per-column fade table out of the cell loop.** Under 1% or net-negative, measured twice. Wall texture and seam micro-optimisations in general sit under the noise floor; the cost is the per-sub-row texture sample itself.
-- **Emitting only the changed half of each SGR pair.** 5,595 bytes (12.2%) of a 45,680-byte frame at 120x30 re-state colour the terminal already has. Fixing it breaks verbatim reuse of the pre-baked cell strings and spends CPU in a CPU-bound frame to save bytes on a path that is not the bottleneck. Revisit only if the terminal link becomes the constraint (slow SSH).
+- **Caching encoded 2x2 blocks by their four pixels.** On a still frame it took the encoder from 1.7 to 0.9 ms. With the camera moving most blocks are new, and 240x60 took 34 ms a frame, against 8 ms for deciding each block from its four brightness values.
 - **Sprite occlusion z-buffer (#4).** 15 clustered enemies add ~0.8 ms at 80x24 and ~0.3 ms at 180x40 (2026-05). `:dists`, `:edists` and back-to-front sorting already do most of a z-buffer's work.
 - **Differential rendering (#3).** A per-row diff saves 100% paused and 61% standing still, but costs +2% bytes while moving or turning, and needs invalidation for resize, reset, alt-screen re-entry, pause, minimap toggle and effects.
 - **`:inline` metadata on a one-line helper.** 5.6 vs 6.1 us per 5 calls, 8%. Not worth the macro-hygiene surface.
 - **`into` with a transducer.** 2x slower than `filterv` over a lazy `map` (phel-lang #3323).
 - **Transients for batched world writes.** Slower than plain writes on a hash map on 0.51 and on 0.53 (see the write table).
 - **A compare-first guard (`assoc-changed`) around a single same-value write.** Slower than the write it skips on 0.53; removed (see rule 1 above).
-- **Decoupling view bob from the gradient memo key.** Worst case +0.28 ms; see [View bob](#view-bob-and-the-gradient-memo-issue-411).
-- **Relying on the JIT.** ~0% on the render loop (see [PHP runtime](#php-runtime-opcache--jit)).
+- **Shipping JIT flags.** About 10% on the render loop (see [PHP runtime](#php-runtime-opcache--jit)), for launch options every install path would have to carry.
 
 ## History
 
@@ -367,9 +353,9 @@ Rendering improvements, oldest first.
 | 2026-09 | step write-skipping on phel 0.51 (#524) | `step-120` -29%, `step-fire-120` -32% |
 | 2026-09 | column-major wall band in `emit-scene-px1` (#526) | 120x30 -6%, 180x45 -12.5% |
 | 2026-09 | firing frame writes and grid reads (#527) | firing step -7.2% |
+| 2026-12 | the scene is painted as pixels and encoded once, with twice the horizontal detail | 120x30 9.7 -> 3.6 ms, 240x60 27.6 -> 8.0 ms, 43% to 49% fewer bytes |
 
 Notes on the entries that still shape the code:
 
 - **#524, step writes.** Per commit, `tools/bench-ab.sh HEAD~1 3 step` on `step-120`: pickups probe before rebuilding -10.2%, timers decay only when running -5.6%, physics and play hoists -13.0%, `^map` tags on combat, physics and play params -14.0%. Whole branch, five pairs, one sign: `step-120` 435.5 -> 308.4 us, `step-fire-120` 713.5 -> 480.7 us.
-- **#526, the wall band.** `emit-scene-px1` stays row-major for RLE, but runs a column pass first: it resolves each column's kind and constants once and writes the wall band into a flat `wall-cells` array keyed `row*vw+col`. The row loop reads a wall cell with one `aget`. The floor stays row-major because its constants are per row. Byte-identical across 1344 frames (12 render modes x 3 positions x 8 angles x 2 sizes). `emit-scene-px2` keeps the row-major shape.
 - **#527, the firing frame.** `damage-enemy` 26 -> 13.5 us (two variadic `assoc`s and a `get-in` resist lookup), `noise-wake` 32 -> 16 us (its BFS moved from `map/cell` to `:pgrid`), `fire-shot` 251 -> 191 us. Before #531 the death-cry lookup walked ~90 world keys for an enemy that was never there, so no kill played its cry.

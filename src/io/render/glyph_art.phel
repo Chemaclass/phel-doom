@@ -1,0 +1,194 @@
+;; Text art for enemies, items and effects, used instead of the Freedoom
+;; bitmaps under PHEL_DOOM_NO_SPRITES=1.
+;;
+;; These painters fill a sparse layer of ready-made terminal cells, keyed
+;; `row * vw + column`, which `emit-layer!` prints over the encoded scene.
+(ns phel-doom.io.render.glyph-art
+  (:require phel-doom.core.combat :refer [fx-ttl-seconds])
+  (:require phel-doom.core.enemies :refer [enemy-types])
+  (:require phel-doom.core.engine :refer [max-depth])
+  (:require phel-doom.io.render.frame-math :refer [enemy-front-visible-at? pulse])
+  (:require phel-doom.io.render.scene :refer [floor-line wall-rows])
+  (:require phel-doom.io.render.sprites :refer [pickup-items screen-point]))
+
+(defn emit-layer!
+  "Print a sparse cell layer. Neighbouring cells share one cursor move."
+  [^:by-ref parts layer ^int vw]
+  (php/ksort layer)
+  (loop [cells (php/array_keys layer) n 0 due -1]
+    (when (php/< n (php/count cells))
+      (let [i   (php/aget cells n)
+            col (php/% i vw)]
+        (when (or (php/!== i due) (php/=== col 0))
+          (php/apush parts (php/. "\e[" (php/+ (php/intdiv i vw) 1) ";" (php/+ col 1) "H")))
+        (php/apush parts (php/aget layer i))
+        (recur cells (php/+ n 1) (php/+ i 1)))))
+  (php/apush parts "\e[0m"))
+
+(defn- fill!
+  ;; Put `cell` in the given columns and rows wherever a thing at `depth` is in
+  ;; front of the wall and of any nearer enemy.
+  [^:by-ref layer view dists nearest ^float depth ^float x0 ^float x1 ^float y0 ^float y1 cell]
+  (let [{:keys [vw vh]} view
+        row1            (php/min vh (php/intval y1))
+        col1            (php/min vw (php/intval x1))]
+    (loop [c (php/max 0 (php/intval x0))]
+      (when (php/< c col1)
+        (when (enemy-front-visible-at? depth c dists nearest)
+          (loop [r (php/max 0 (php/intval y0))]
+            (when (php/< r row1)
+              (php/aset layer (php/+ (php/* r vw) c) cell)
+              (recur (php/+ r 1)))))
+        (recur (php/+ c 1))))))
+
+(defn- paint [bg] (str "\e[48;5;" bg "m "))
+(defn- stamp [bg fg glyph] (str "\e[48;5;" bg ";38;5;" fg ";1m" glyph))
+
+;; ---------------------------------------------------------------------
+;; Enemies
+;; ---------------------------------------------------------------------
+
+(defn visuals-for-type
+  "Catalogue entry of an enemy type, else the level's main enemy, else an imp,
+   so every enemy has a face."
+  [type-kw stats]
+  (or (get enemy-types type-kw)
+      (get enemy-types (:enemy stats))
+      (get enemy-types :imp)))
+
+(def- striking-range
+  ;; Closer than this an enemy shows its attack face and a bright head: a beat
+  ;; of warning before contact damage at 0.7.
+  1.8)
+
+(defn- dimmed
+  ;; xterm code scaled toward black by `t`, keeping its hue.
+  [^int code ^float t]
+  (if (php/>= code 232)
+    (php/max 232 (php/intval (php/round (php/- code (php/* t (php/- code 232))))))
+    (let [c   (php/- code 16)
+          dim (fn [level] (php/intval (php/round (php/* (php/- 1.0 t) level))))]
+      (php/+ 16
+             (php/* 36 (dim (php/intdiv c 36)))
+             (php/* 6 (dim (php/intdiv (php/% c 36) 6)))
+             (dim (php/% c 6))))))
+
+(defn- paint-enemy! [^:by-ref layer view dists nearest proj stats ^float beat]
+  (let [visuals (visuals-for-type (:type proj) stats)
+        depth   (:dist proj)
+        reach   (php// depth max-depth)
+        fog     (php/min 0.65 (php/* reach reach))
+        worn    (php/min 0.65 (php/+ fog (php/* 0.35 (:damage-ratio proj))))
+        rows    (php/* 0.5 (php/* (:scale proj) (wall-rows depth)))
+        foot    (php/* 0.5 (floor-line view depth))
+        top     (php/- foot rows)
+        half    (php/+ 0.5 (:half-width proj))
+        x       (:x proj)
+        at      (fn [part] (php/+ top (php/* part rows)))
+        head    (paint (if (php/< depth striking-range) (:head-code visuals) (dimmed (:head-code visuals) fog)))
+        body    (stamp (dimmed (:body-code visuals) worn)
+                       (dimmed (:body-glyph-fg visuals) worn)
+                       (if (php/< beat 0.0) (:body-glyph visuals) (:body-glyph-alt visuals)))
+        legs    (paint (dimmed (:legs-code visuals) fog))]
+    (if (= :cyber (:type proj))
+      ;; Helmet, arms and two legs, so the boss is more than a big brick.
+      (let [span (fn [share] (php/* share half))]
+        (fill! layer view dists nearest depth (php/- x (span 0.4)) (php/+ x (span 0.4)) top (at 0.33) head)
+        (fill! layer view dists nearest depth (php/- x (span 0.95)) (php/+ x (span 0.95)) (at 0.33) (at 0.66) body)
+        (fill! layer view dists nearest depth (php/- x (span 0.65)) (php/- x (span 0.18)) (at 0.66) foot legs)
+        (fill! layer view dists nearest depth (php/+ x (span 0.18)) (php/+ x (span 0.65)) (at 0.66) foot legs))
+      (do
+        (fill! layer view dists nearest depth (php/- x half) (php/+ x half) top (at 0.33) head)
+        (fill! layer view dists nearest depth (php/- x half) (php/+ x half) (at 0.33) (at 0.66) body)
+        (fill! layer view dists nearest depth (php/- x half) (php/+ x half) (at 0.66) foot legs)))
+    ;; The shadow that puts its feet on the ground, then the face.
+    (fill! layer view dists nearest depth (php/- x half) (php/+ x half) foot (php/+ foot 1.0) (paint 232))
+    ;; An enemy towering over the screen keeps its face on the top row.
+    (let [row (php/max 0 (php/intval (php/+ top (php// rows 6.0))))
+          col (php/intval x)]
+      (when (and (php/< row (php/min (:vh view) foot)) (php/>= col 0) (php/< col (:vw view))
+                 (enemy-front-visible-at? depth col dists nearest))
+        (php/aset layer (php/+ (php/* row (:vw view)) col)
+                  (cond
+                    (php/< depth striking-range) (:face-attack visuals)
+                    (php/> beat 0.0)             (:face visuals)
+                    :else                        (:face-alt visuals)))))))
+
+;; ---------------------------------------------------------------------
+;; Items, bolts and blood
+;; ---------------------------------------------------------------------
+
+(def- item-art
+  ;; kind -> [resting-bg flare-bg glyph resting-fg flare-fg pulse-rate]. Shapes
+  ;; differ as well as colours, and so do the rates (rad/s), so two items side
+  ;; by side never beat as one.
+  {:heart          [52 205 "♥" 231 196 6.0]
+   :armor          [17 33 "◆" 231 226 5.0]
+   :armor-shard    [60 67 "▲" 46 226 5.5]
+   :ammo           [94 220 "◉" 231 52 7.0]
+   :berserk        [88 196 "Ω" 226 231 9.0]
+   :invuln         [19 51 "★" 231 226 8.0]
+   :soulsphere     [25 39 "●" 87 231 6.0]
+   :backpack       [58 142 "⊞" 231 232 4.0]
+   :keycard-blue   [21 33 "⚿" 231 231 5.5]
+   :keycard-red    [52 124 "⚿" 231 231 5.5]
+   :keycard-yellow [100 184 "⚿" 16 16 5.5]
+   :shotgun        [94 130 "╪" 253 253 3.0]
+   :chaingun       [238 244 "≣" 46 46 3.0]
+   :chainsaw       [130 172 "≋" 231 231 3.0]
+   :bfg            [22 28 "✸" 46 82 3.0]
+   :incinerator    [88 124 "♨" 214 226 3.0]
+   :rocket         [58 100 "➤" 196 202 3.0]})
+
+(defn- paint-glow!
+  ;; A coloured square with its glyph in the middle.
+  [^:by-ref layer view dists nearest at glow glyph]
+  (let [x     (php/aget at 0)
+        depth (php/aget at 1)
+        size  (php/max 1.0 (php// (wall-rows depth) 6.0))
+        mid   (php/* 0.5 (:horizon view))]
+    (fill! layer view dists nearest depth (php/- x size) (php/+ x size 1.0)
+           (php/- mid (php/* 0.5 size)) (php/+ mid (php/* 0.5 size) 1.0) glow)
+    (fill! layer view dists nearest depth x (php/+ x 1.0) mid (php/+ mid 1.0) glyph)))
+
+(defn- paint-splash! [^:by-ref layer view dists at ^float ttl]
+  (let [depth (php/aget at 1)
+        half  (php/max 1.0 (php// (wall-rows depth) 6.0))
+        foot  (php/* 0.5 (floor-line view depth))
+        life  (php// ttl fx-ttl-seconds)]
+    (fill! layer view dists (php/array) depth
+           (php/- (php/aget at 0) half) (php/+ (php/aget at 0) half 1.0)
+           (php/- foot (php// (wall-rows depth) 6.0)) foot
+           (cond
+             (php/> life 0.9) (stamp 231 226 "✦")
+             (php/> life 0.7) (stamp 124 232 "▼")
+             (php/> life 0.5) (stamp 88 52 "▒")
+             (php/> life 0.2) (paint 88)
+             :else            (paint 52)))))
+
+(defn paint-text-art!
+  "Fill `layer` with every enemy, item, bolt and splash in the scene. `dists`
+   and `nearest` hold the wall and nearest-enemy depth per terminal column."
+  [^:by-ref layer view dists nearest projs world stats]
+  (let [player (:player world)
+        vw     (:vw view)
+        t      (or (:game-time stats) 0.0)]
+    (foreach [proj projs]
+      (paint-enemy! layer view dists nearest proj stats (php/sin (php/* t 3.0))))
+    (foreach [fx (:fx stats)]
+      (let [at (screen-point player vw (:x fx) (:y fx))]
+        (when at (paint-splash! layer view dists at (or (:ttl fx) 0.0)))))
+    (foreach [[kind item] (pickup-items world)]
+      (let [at  (screen-point player vw (:x item) (:y item))
+            art (get item-art kind)]
+        (when (and at art)
+          (let [[rest-bg flare-bg glyph rest-fg flare-fg rate] art
+                flare?                                         (pulse t rate)
+                bg                                             (if flare? flare-bg rest-bg)]
+            (paint-glow! layer view dists nearest at (paint bg)
+                         (stamp bg (if flare? flare-fg rest-fg) glyph))))))
+    (foreach [bolt (:projectiles world)]
+      (let [at (screen-point player vw (:x bolt) (:y bolt))]
+        (when at (paint-glow! layer view dists nearest at (paint 208) (stamp 208 231 "●")))))
+    ;; A foreach in tail position would copy `layer` and lose its writes.
+    nil))

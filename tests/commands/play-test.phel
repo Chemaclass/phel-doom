@@ -10,7 +10,7 @@
   (:require phel-doom.core.map :refer [cell-floor cell-secret cell-wall find-door-cell passable? toggle-switch])
   (:require phel-doom.core.rng    :as rng)
   (:require phel-doom.commands.play  :refer [music-arrangement tick-world frame-stats resumed-pause? step-pause-menu
-                                             apply-mouse-look clamp-frame-ms adopt-loaded-world
+                                             apply-mouse-look clamp-frame-ms ms-since adopt-loaded-world
                                              start-run-stats merge-run-stats record-difficulty milestone-events daily-entry daily-conflict door-result
                                              poll-size? resize-poll-frames restart-show-map?
                                              rearm-mouse? rearm-mouse-frames retry-loadout
@@ -29,16 +29,15 @@
 
 (deftest test-paused-game-frame-redraws-only-when-needed
   (let [paused {:paused true :debug? false :pause-cursor 0}
-        drawn  [paused 24 80 false]]
-    (is (game-frame-redraw? paused 24 80 false nil) "first pause frame")
-    (is (not (game-frame-redraw? paused 24 80 false drawn)) "unchanged pause")
-    (is (game-frame-redraw? (assoc paused :pause-cursor 1) 24 80 false drawn) "menu change")
-    (is (game-frame-redraw? paused 30 80 false drawn) "resize")
-    (is (game-frame-redraw? paused 24 80 true drawn) "pixel scale change")
+        drawn  [paused 24 80]]
+    (is (game-frame-redraw? paused 24 80 nil) "first pause frame")
+    (is (not (game-frame-redraw? paused 24 80 drawn)) "unchanged pause")
+    (is (game-frame-redraw? (assoc paused :pause-cursor 1) 24 80 drawn) "menu change")
+    (is (game-frame-redraw? paused 30 80 drawn) "resize")
     (let [debug (assoc paused :debug? true)]
-      (is (game-frame-redraw? debug 24 80 false [debug 24 80 false]) "debug updates"))
+      (is (game-frame-redraw? debug 24 80 [debug 24 80]) "debug updates"))
     (let [resumed (assoc paused :paused false)]
-      (is (game-frame-redraw? resumed 24 80 false [resumed 24 80 false]) "resume"))))
+      (is (game-frame-redraw? resumed 24 80 [resumed 24 80]) "resume"))))
 
 (def open-grid
   (apply vector
@@ -421,6 +420,11 @@
   (is (= 100 (clamp-frame-ms 5000)) "a multi-second stall is capped at 100ms")
   (is (= 100 (clamp-frame-ms 101)) "one ms over the cap is capped"))
 
+(deftest test-frame-time-keeps-its-fraction
+  ;; Whole milliseconds ran the game clock about 5% slow at 120 fps.
+  (is (= 8.333 (ms-since 10.0 10.008333)))
+  (is (= 8.333 (clamp-frame-ms 8.333))))
+
 ;; ---------------------------------------------------------------------
 ;; Quick-load keeps LIVE settings, not the snapshot baked into the save
 ;; (#279): settings are session-global preference, not run state.
@@ -764,7 +768,7 @@
 (deftest test-help-page-change-redraws-a-paused-frame
   (let [info     {:paused true :help? true :help-page :info}
         controls (assoc info :help-page :controls)]
-    (is (game-frame-redraw? controls 24 80 false [info 24 80 false]))))
+    (is (game-frame-redraw? controls 24 80 [info 24 80]))))
 
 (deftest test-help-page-passes-through-frame-stats
   (let [world (assoc (new-world open-grid (new-player 5.0 5.0 0.0))
@@ -849,14 +853,14 @@
   (let [world  (assoc (build-world 1 5) :sound-on false :game-time 0.125)
         paused (tick-world (assoc world :paused true) "" 2.0 no-edges)
         help   (tick-world (assoc paused :help? true) "" 3.0 no-edges)
-        next   (door-result help 0.0 5.125)
-        last   (door-result (assoc world :level 10 :game-time 0.0001) 0.0 9.0)]
-    (is (= 2 (:level next)))
-    (is (= 1 (:cleared-level next)))
-    (is (= 125 (:level-ms next)))
-    (is (:victory last))
-    (is (= 10 (:cleared-level last)))
-    (is (= 0 (:level-ms last)))))
+        onward (door-result help 0.0 5.125)
+        final  (door-result (assoc world :level 10 :game-time 0.0001) 0.0 9.0)]
+    (is (= 2 (:level onward)))
+    (is (= 1 (:cleared-level onward)))
+    (is (= 125 (:level-ms onward)))
+    (is (:victory final))
+    (is (= 10 (:cleared-level final)))
+    (is (= 0 (:level-ms final)))))
 
 (deftest test-daily-records-stay-separate
   (let [daily  (rng/daily-challenge "2026-12-12" "0.21.0")
@@ -877,8 +881,8 @@
 
 (deftest test-daily-conflicts
   (is (nil? (daily-conflict {:difficulty "" :record "" :level "" :demo ""})))
-  (foreach [key [:level :difficulty :seed :demo :record :armory :god :full-map]]
-    (is (= (str "--" (name key)) (daily-conflict {key true})))))
+  (foreach [option [:level :difficulty :seed :demo :record :armory :god :full-map]]
+    (is (= (str "--" (name option)) (daily-conflict {option true})))))
 
 (deftest test-campaign-milestones-at-a-boundary
   (let [stats (assoc (start-run-stats 1) :dmg 7)
@@ -1109,7 +1113,7 @@
         (is (= total (:secrets-total result)))
         (is (= (nil? (:door-lock world)) (passable? grid (:held-keys opened) x y)))
         (when-let [lock (:door-lock world)]
-          (is (passable? grid #{lock} x y)))))))
+          (is (passable? grid (hash-set lock) x y)))))))
 
 (defn- escape-world []
   (rng/seed! 10)

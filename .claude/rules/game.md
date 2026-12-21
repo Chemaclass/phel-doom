@@ -15,7 +15,7 @@ paths:
 Cast plus render under 5 ms per frame at 120x30; hard ceiling 16 ms. Do not regress the hot paths without justification:
 
 - `src/core/engine.phel`: `cast-ray`, `cast-frame`
-- `src/io/render/`: `render!`, RLE emit, shade strings
+- `src/io/render/`: the painters in `scene.phel` and `sprites.phel`, `encode-canvas!`
 - `src/core/physics.phel`: `apply-physics`
 
 Read `docs/performance.md` before optimizing. Bench before claiming a win (`/perf-bench`).

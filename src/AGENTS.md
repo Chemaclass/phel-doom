@@ -16,7 +16,7 @@ _Game-loop discipline, frame budget, state purity; use when editing src, tests o
 Cast plus render under 5 ms per frame at 120x30; hard ceiling 16 ms. Do not regress the hot paths without justification:
 
 - `src/core/engine.phel`: `cast-ray`, `cast-frame`
-- `src/io/render/`: `render!`, RLE emit, shade strings
+- `src/io/render/`: the painters in `scene.phel` and `sprites.phel`, `encode-canvas!`
 - `src/core/physics.phel`: `apply-physics`
 
 Read `docs/performance.md` before optimizing. Bench before claiming a win (`/perf-bench`).
@@ -61,7 +61,7 @@ Dependencies run `io/` to `glue/` to `core/`, never the reverse. `tools/check-la
 
 - **`core/`**: pure logic. Same input, same output. Plain data in and out. No printing, terminal reads, time, `rand`, atoms, `php/exit`, filesystem or sleep. Throwing on invalid input is fine. Unit-test 1:1 in `tests/core/`.
 - **`glue/`** and **`demo/`**: pure wiring over `core/` output, deterministic, same purity rules: `glue/controls` (key codes to intents), `demo/phases` (phase transforms).
-- **`io/`**: the only layer that touches the world: `render/` (ANSI, cursor, RLE), audio, file I/O, signal handlers. Functions end in `!`. Keep logic minimal; emit strings or buffers computed in `glue/`. `input`, `scores`, `settings`, `sound`, `savegame` and `wad` live here, each with its pure kernel (`merge-run`, `encode`/`decode`, the WAD byte parser) colocated and unit-tested beside it.
+- **`io/`**: the only layer that touches the world: `render/` (pixels, ANSI, cursor), audio, file I/O, signal handlers. Functions end in `!`. Keep logic minimal; emit strings or buffers computed in `glue/`. `input`, `scores`, `settings`, `sound`, `savegame` and `wad` live here, each with its pure kernel (`merge-run`, `encode`/`decode`, the WAD byte parser) colocated and unit-tested beside it.
 
 ##### Output: `print` / `println`, never `php/fwrite`
 

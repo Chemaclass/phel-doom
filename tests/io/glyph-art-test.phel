@@ -1,0 +1,62 @@
+(ns phel-doom-tests.io.glyph-art-test
+  (:require phel.test :refer [deftest is])
+  (:require phel.string :as str)
+  (:require phel-doom.core.enemies :refer [enemy-types])
+  (:require phel-doom.io.render.frame-math :refer [collect-enemy-projs])
+  (:require phel-doom.io.render.glyph-art :refer [emit-layer! paint-text-art!])
+  (:require phel-doom.io.render.scene :refer [new-view])
+  (:require phel-doom.io.render.sprites :refer [nearest-enemies]))
+
+(def- view (new-view 60 24 1 0))
+(def- player {:x 5.0 :y 5.0 :angle 0.0 :pitch 0.0})
+
+(defn- drawn [world & [wall-depth]]
+  ;; The layer as a map of cell index -> cell.
+  (let [layer (php/array)
+        dists (php/array_fill 0 60 (or wall-depth 99.0))
+        projs (collect-enemy-projs (:enemies world) player 60)]
+    (paint-text-art! layer view dists (nearest-enemies projs dists 60) projs (assoc world :player player) {:game-time 0.0 :fx (:fx world)})
+    (reduce (fn [acc i] (assoc acc i (php/aget layer i))) {} (php/array_keys layer))))
+
+(defn- shows? [cells glyph]
+  (some? (some (fn [cell] (str/contains? cell glyph)) (vals cells))))
+
+(defn- enemy [type-kw x]
+  {:x x :y 5.0 :alive true :type type-kw :lives 1 :max-lives 1})
+
+(deftest test-every-enemy-type-has-text-art-with-its-face
+  (foreach [type-kw spec enemy-types]
+    (let [cells (drawn {:enemies [(enemy type-kw 8.0)]})]
+      (is (> (count cells) 20) (str type-kw))
+      (is (or (shows? cells (:face spec)) (shows? cells (:face-alt spec))) (str type-kw)))))
+
+(deftest test-text-art-stays-behind-walls
+  (is (= {} (drawn {:enemies [(enemy :imp 8.0)] :hearts [{:x 8.0 :y 5.0}] :projectiles [{:x 8.0 :y 5.0}]
+                    :fx [{:x 8.0 :y 5.0 :ttl 0.5}]}
+                   2.0))))
+
+(deftest test-a-nearer-enemy-covers-a-farther-one
+  (let [near (drawn {:enemies [(enemy :imp 7.0)]})
+        both (drawn {:enemies [(enemy :imp 7.0) (enemy :baron 9.0)]})]
+    (is (every? (fn [i] (= (get near i) (get both i))) (keys near)))))
+
+(deftest test-items-and-bolts-show-their-glyph
+  (foreach [[world glyph] [[{:hearts [{:x 8.0 :y 5.0}]} "♥"]
+                           [{:ammo-boxes [{:x 8.0 :y 5.0}]} "◉"]
+                           [{:soulspheres [{:x 8.0 :y 5.0}]} "●"]
+                           [{:keycards [{:x 8.0 :y 5.0 :colour :red}]} "⚿"]
+                           [{:weapon-pickups [{:x 8.0 :y 5.0 :weapon :chainsaw}]} "≋"]
+                           [{:projectiles [{:x 8.0 :y 5.0}]} "●"]]]
+    (is (shows? (drawn world) glyph) glyph)))
+
+(deftest test-art-off-the-screen-edge-does-not-wrap-around
+  (let [cells (drawn {:enemies [(assoc (enemy :imp 7.0) :y 7.4)]})]
+    (is (every? (fn [i] (> (php/% i 60) 30)) (keys cells)) "an enemy on the right stays on the right")))
+
+(deftest test-emit-layer-moves-the-cursor-once-per-run
+  (let [layer (php/array)
+        parts (php/array)]
+    (foreach [[i cell] [[61 "b"] [60 "a"] [62 "c"] [70 "d"] [119 "e"] [120 "f"]]]
+      (php/aset layer i cell))
+    (emit-layer! parts layer 60)
+    (is (= "\e[2;1Habc\e[2;11Hd\e[2;60He\e[3;1Hf\e[0m" (php/implode "" parts)))))

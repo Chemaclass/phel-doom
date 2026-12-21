@@ -1,0 +1,79 @@
+(ns phel-doom-tests.io.encode-test
+  (:require phel.test :refer [deftest is])
+  (:require phel-doom.io.render.encode :refer [encode-canvas! quadrant-mask])
+  (:require phel-doom.io.render.ink :refer [ink])
+  (:require phel-doom-tests.io.ansi-screen :refer [decode-row decode-scene]))
+
+(def- colours (ink false))
+
+(defn- encoded [canvas vw vh per-cell & [hole-left hole-top hole-bottom]]
+  (let [parts (php/array)]
+    (encode-canvas! parts canvas vw vh per-cell colours (or hole-left vw) (or hole-top vh) (or hole-bottom -1))
+    (php/implode "" parts)))
+
+(defn- noise [n codes]
+  ;; Repeatable pseudo-random pixels from a small palette, so runs, pen reuse
+  ;; and inverse glyphs all come up.
+  (let [out (php/array)]
+    (loop [i 0 x 12345]
+      (when (php/< i n)
+        (php/apush out (get codes (php/% (php/>> x 8) (count codes))))
+        (recur (php/+ i 1) (php/% (php/+ (php/* x 1103515245) 12345) 2147483648))))
+    out))
+
+(defn- block-at [canvas w per-cell col row]
+  (let [i (php/+ (php/* (php/* 2 row) w) (php/* col per-cell))
+        r (php/- per-cell 1)]
+    [(php/aget canvas i) (php/aget canvas (php/+ i r)) (php/aget canvas (php/+ i w)) (php/aget canvas (php/+ (php/+ i w) r))]))
+
+(deftest test-half-block-frames-decode-to-the-canvas
+  (foreach [codes [[240 241] [16 52 196 232 255] (vec (range 232 256))]]
+    (let [canvas  (noise (php/* 40 24) codes)
+          decoded (decode-scene (encoded canvas 40 12 1) 40 12)
+          source  (vec (map (fn [row] (vec (map (fn [col] (block-at canvas 40 1 col row)) (range 40)))) (range 12)))]
+      (is (= source decoded)))))
+
+(deftest test-two-colour-blocks-survive-in-2x2-cells
+  ;; Black and white: every one of the 16 quadrant patterns.
+  (let [canvas  (noise (php/* 80 24) [232 255])
+        decoded (decode-scene (encoded canvas 40 12 2) 40 12)
+        source  (vec (map (fn [row] (vec (map (fn [col] (block-at canvas 80 2 col row)) (range 40)))) (range 12)))]
+    (is (= 16 (count (set (apply concat source)))) "the sample holds every pattern")
+    (is (= source decoded))))
+
+(deftest test-busy-blocks-only-show-their-own-colours
+  (let [canvas  (noise (php/* 80 24) [16 52 88 124 160 196 232 240 248 255])
+        decoded (decode-scene (encoded canvas 40 12 2) 40 12)]
+    (is (every? (fn [row]
+                  (every? (fn [col]
+                            (let [source (set (block-at canvas 80 2 col row))
+                                  shown  (set (get-in decoded [row col]))]
+                              (and (<= (count shown) 2)
+                                   (every? (fn [code] (contains? source code)) shown))))
+                          (range 40)))
+                (range 12)))))
+
+(deftest test-quadrant-mask-follows-the-bright-quarters
+  (is (= 10 (quadrant-mask 200 20 200 20)) "left half")
+  (is (= 5 (quadrant-mask 20 200 20 200)) "right half")
+  (is (= 8 (quadrant-mask 200 20 20 20)) "one corner")
+  (is (= 7 (quadrant-mask 20 200 200 200)) "all but one corner")
+  (is (= 9 (quadrant-mask 200 20 20 200)) "diagonal"))
+
+(deftest test-faint-texture-grain-is-not-split-sideways
+  (is (= 12 (quadrant-mask 118 108 128 118)) "one grey step apart")
+  (is (= 12 (quadrant-mask 200 200 20 20)) "a horizontal edge is what the half-block shows"))
+
+(deftest test-a-hole-leaves-its-cells-out
+  (let [canvas (noise (php/* 20 12) [232 240 255])
+        rows   (php/explode "\n" (encoded canvas 20 6 1 14 1 3))]
+    (is (= [20 14 14 14 20 20]
+           (vec (map (fn [i] (count (decode-row (php/aget rows i)))) (range 6)))))))
+
+(deftest test-unchanged-colours-are-not-sent-again
+  (is (= (str "\e[48;5;240m" (php/str_repeat (str (php/str_repeat " " 40) "\n") 12) "\e[0m")
+         (encoded (php/array_fill 0 (php/* 40 24) 240) 40 12 1))
+      "one colour change for a whole flat scene"))
+
+(deftest test-the-scene-ends-with-the-colours-reset
+  (is (php/str_ends_with (encoded (noise 80 [16 255]) 20 2 1) "\n\e[0m")))

@@ -100,7 +100,7 @@ Optional:
 | `:key-spawn` | Fixed `[x y]` keycard position in world units. Defaults to a random floor cell |
 | `:door-lock`   | `:blue` / `:red` / `:yellow` (spawns a matching keycard) or `:boss` (opens on the cyber kill) |
 | `:switches`    | `[{:at [x y] :targets [[x y] ...]}]`, see [map.md](map.md#switches) |
-| `:theme`       | [Wall pattern and floor tint](rendering.md#textured-walls). Missing and unknown themes use `:base`. |
+| `:theme`       | [Wall pattern and floor tint](rendering.md#textures). Missing and unknown themes use `:base`. |
 | `:enemy-lives` | HP override for single-type (int `:enemies`) levels |
 
 ### Mixed-monster rooms

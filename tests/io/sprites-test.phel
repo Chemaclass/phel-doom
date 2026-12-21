@@ -1,0 +1,179 @@
+(ns phel-doom-tests.io.sprites-test
+  (:require phel.test :refer [deftest is])
+  (:require phel-doom.core.combat :refer [corpse-ttl-seconds fx-ttl-seconds])
+  (:require phel-doom.core.level :refer [weapon-debut-levels])
+  (:require phel-doom.io.render.enemy-sprites-data :refer [pickup-sprites])
+  (:require phel-doom.io.render.frame-math :refer [collect-enemy-projs])
+  (:require phel-doom.io.render.ink :refer [ink lit-table])
+  (:require phel-doom.io.render.scene :refer [floor-line new-view])
+  (:require phel-doom.io.render.sprites :refer [nearest-enemies paint-billboards! paint-sprite! pickup-items screen-point]))
+
+(def- colours (ink false))
+(def- empty-px 0)
+(def- far-wall 99.0)
+
+(defn- blank [view]
+  (php/array_fill 0 (* (:w view) (:h view)) empty-px))
+
+(defn- rows-of [canvas view]
+  (vec (map vec (partition (:w view) (vec canvas)))))
+
+;; ---------------------------------------------------------------------
+;; paint-sprite!: one bitmap, scaled, clipped and hidden per column.
+;; ---------------------------------------------------------------------
+
+(def- tile {:w 2 :h 2 :px #php[20 21 -1 23]})
+
+(defn- stamped [view cx top tall & [dists fade]]
+  (let [canvas (blank view)]
+    (paint-sprite! canvas view (or dists (php/array_fill 0 (:w view) far-wall)) tile (or fade (lit-table colours)) cx top tall 5.0)
+    (rows-of canvas view)))
+
+(deftest test-a-sprite-keeps-its-shape-and-leaves-holes-open
+  (is (= [[0 20 21 0]
+          [0 0 23 0]
+          [0 0 0 0]
+          [0 0 0 0]]
+         (stamped (new-view 4 2 1 0) 2.0 0.0 2.0))))
+
+(deftest test-a-sprite-scales-with-its-height
+  (is (= [[20 20 21 21]
+          [20 20 21 21]
+          [0 0 23 23]
+          [0 0 23 23]]
+         (stamped (new-view 4 2 1 0) 2.0 0.0 4.0))))
+
+(deftest test-a-sprite-is-as-wide-on-screen-at-double-density
+  ;; Two pixels per terminal column: twice the pixels, same columns.
+  (is (= [[20 20 21 21]
+          [0 0 23 23]]
+         (stamped (new-view 2 1 2 0) 1.0 0.0 2.0))))
+
+(deftest test-a-sprite-is-cut-at-the-screen-edge
+  (is (= [[21 0 0 0]
+          [23 0 0 0]]
+         (stamped (new-view 4 1 1 0) 0.0 0.0 2.0)) "left")
+  (is (= [[0 0 0 20]
+          [0 0 0 0]]
+         (stamped (new-view 4 1 1 0) 4.0 0.0 2.0)) "right")
+  (is (= [[0 0 23 0]
+          [0 0 0 0]]
+         (stamped (new-view 4 1 1 0) 2.0 -1.0 2.0)) "top"))
+
+(deftest test-a-nearer-wall-hides-a-sprite-column-by-column
+  (is (= [[0 0 21 0]
+          [0 0 23 0]]
+         (stamped (new-view 4 1 1 0) 2.0 0.0 2.0 (php/array far-wall 1.0 far-wall far-wall)))))
+
+(deftest test-a-sprite-is-tinted-through-the-fade-table
+  (is (= [[0 99 99 0]
+          [0 0 99 0]]
+         (stamped (new-view 4 1 1 0) 2.0 0.0 2.0 nil (php/array_fill 0 256 99)))))
+
+;; ---------------------------------------------------------------------
+;; Where things land.
+;; ---------------------------------------------------------------------
+
+(def- player {:x 5.0 :y 5.0 :angle 0.0 :pitch 0.0})
+
+(deftest test-screen-point
+  (let [ahead (screen-point player 80 8.0 5.0)
+        right (screen-point player 80 8.0 6.0)]
+    (is (= 40.0 (php/aget ahead 0)) "dead ahead is the middle column")
+    (is (= 3.0 (php/aget ahead 1)))
+    (is (> (php/aget right 0) 40.0))
+    (is (= 3.0 (php/aget right 1)) "depth is measured along the view, not to the point"))
+  (is (nil? (screen-point player 80 4.0 5.0)) "behind the player"))
+
+(defn- scene [view world & [wall-depth]]
+  ;; Paint the billboards of `world` onto an empty canvas.
+  (let [canvas (blank view)
+        projs  (collect-enemy-projs (:enemies world) player (:vw view))
+        dists  (php/array_fill 0 (:w view) (or wall-depth far-wall))]
+    (paint-billboards! canvas view dists projs (assoc world :player player) (:fx world) colours)
+    (rows-of canvas view)))
+
+(defn- painted-rows [rows]
+  (filter (fn [i] (some (fn [px] (not= empty-px px)) (get rows i))) (range (count rows))))
+
+(def- view (new-view 60 24 1 0))
+
+(def- things
+  ;; One of everything that is drawn in the world, three cells ahead.
+  {"enemy"        {:enemies [{:x 8.0 :y 5.0 :alive true :type :imp :lives 1 :max-lives 1}]}
+   "pickup"       {:hearts [{:x 8.0 :y 5.0}]}
+   "corpse"       {:fx [{:x 8.0 :y 5.0 :type :imp :ttl (* 0.5 corpse-ttl-seconds)}]}
+   "wound"        {:fx [{:x 8.0 :y 5.0 :ttl (* 0.5 fx-ttl-seconds)}]}
+   "enemy shot"   {:projectiles [{:x 8.0 :y 5.0}]}
+   "player shot"  {:shot-tracers [{:x 6.0 :y 5.0 :tx 10.0 :ty 5.0 :t 0.5 :dur 1.0 :kind :rocket}]}})
+
+(deftest test-everything-in-the-world-is-drawn-in-front-of-far-walls-only
+  (foreach [label world things]
+    (is (seq (painted-rows (scene view world))) label)
+    (is (empty? (painted-rows (scene view world 2.0))) (str label " behind a wall"))))
+
+(deftest test-everything-follows-the-horizon-when-looking-up-or-down
+  ;; #242: whatever stands in the world moves with it, not with the screen.
+  (foreach [label world things]
+    (foreach [shear [-4 5]]
+      (let [level  (scene view world)
+            tilted (scene (new-view 60 24 1 shear) world)
+            rows   (filter (fn [y] (<= 0 (+ y shear) 47)) (range 48))]
+        (is (every? (fn [y] (= (get level y) (get tilted (+ y shear)))) rows)
+            (str label " by " shear))))))
+
+(deftest test-bodies-and-items-rest-on-the-floor
+  (foreach [label ["enemy" "pickup" "corpse"]]
+    (let [bottom (last (painted-rows (scene view (get things label))))]
+      (is (<= (php/abs (- (+ bottom 1) (floor-line view 3.0))) 1.5) label))))
+
+(deftest test-nearer-things-cover-farther-ones
+  (let [near  {:x 7.0 :y 5.0}
+        far   {:x 9.0 :y 5.0}
+        alone (apply concat (scene view {:hearts [near]}))]
+    (foreach [world [{:hearts [near] :berserks [far]}
+                     {:hearts [near] :enemies [{:x 9.0 :y 5.0 :alive true :type :baron :lives 1 :max-lives 1}]}]]
+      (let [both (vec (apply concat (scene view world)))]
+        (is (every? (fn [[i px]] (or (= empty-px px) (= px (get both i)))) (map-indexed vector alone)))
+        (is (not= (vec alone) both) "and the farther one still shows around it")))))
+
+(deftest test-a-smooth-step-moves-a-sprite-less-than-a-cell
+  ;; Positions stay fractional, so slow movement glides.
+  (let [at (fn [y] (php/aget (screen-point player 80 8.0 y) 0))]
+    (is (< 0.0 (- (at 5.01) (at 5.0)) 1.0))))
+
+(deftest test-hurt-enemies-look-hurt
+  (let [imp (fn [lives] (scene view {:enemies [{:x 8.0 :y 5.0 :alive true :type :imp :lives lives :max-lives 4}]}))]
+    (is (not= (imp 4) (imp 1)))))
+
+;; ---------------------------------------------------------------------
+;; Items
+;; ---------------------------------------------------------------------
+
+(def- every-item
+  (merge {:hearts [{:x 1.0 :y 1.0}] :armors [{:x 1.0 :y 1.0}] :armor-shards [{:x 1.0 :y 1.0}]
+          :ammo-boxes [{:x 1.0 :y 1.0}] :berserks [{:x 1.0 :y 1.0}] :invulns [{:x 1.0 :y 1.0}]
+          :soulspheres [{:x 1.0 :y 1.0}] :backpacks [{:x 1.0 :y 1.0}]
+          :keycards (vec (map (fn [colour] {:x 1.0 :y 1.0 :colour colour}) [:blue :red :yellow]))}
+         {:weapon-pickups (vec (map (fn [weapon] {:x 1.0 :y 1.0 :weapon weapon}) (keys weapon-debut-levels)))}))
+
+(deftest test-every-item-has-a-sprite
+  (let [items (pickup-items every-item)]
+    (is (= (+ 11 (count weapon-debut-levels)) (count items)))
+    (foreach [[kind _] items]
+      (is (some? (get pickup-sprites kind)) (str kind))))
+  (is (= 0 (count (pickup-items {}))) "an empty world has none"))
+
+;; ---------------------------------------------------------------------
+;; Depth per column, for the overlays.
+;; ---------------------------------------------------------------------
+
+(deftest test-nearest-enemies-keeps-the-closest-per-column
+  (let [enemy (fn [x] {:x x :y 5.0 :alive true :type :imp :lives 1 :max-lives 1})
+        projs (collect-enemy-projs [(enemy 8.0) (enemy 11.0)] player 80)
+        open  (nearest-enemies projs (php/array_fill 0 80 far-wall) 80)
+        wall  (nearest-enemies projs (php/array_fill 0 80 4.0) 80)]
+    (is (= 3.0 (php/aget open 40)))
+    (is (nil? (php/aget open 0)))
+    (is (= 3.0 (php/aget wall 40)) "in front of the wall")
+    (is (= 0 (php/count (nearest-enemies projs (php/array_fill 0 80 2.0) 80))) "all behind it")))

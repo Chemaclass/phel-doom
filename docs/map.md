@@ -92,7 +92,7 @@ Sources: `S` in a `:layout`, or `seed-secrets` on procgen levels (rule in [level
 
 F with a secret in the cell directly ahead calls `reveal-secret` (swap to floor), rebuilds the ray grid, bumps `:secrets-found`, and drops a stash via `level/place-secret-reward`: an ammo box, an armor shard, and a trophy rotating soulsphere, berserk, invuln by reveal order. `:secrets-total` comes from `count-secrets` at build time.
 
-A secret samples the wall texture half a tile out of phase with its neighbours (#469). See [rendering.md](rendering.md#secret-wall-tell-issue-469).
+A secret samples the wall texture half a tile out of phase with its neighbours (#469). See [rendering.md](rendering.md#textures).
 
 ## Switches
 

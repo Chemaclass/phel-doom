@@ -1,0 +1,163 @@
+;; Wall and floor textures with their mip chains.
+;;
+;; A wall texture is a php-array keyed by edge length (64, 32, 16, 8), each
+;; level a php-array of COLUMNS, because the renderer walks a wall from top to
+;; bottom. The floor is walked along rows, so its levels stay row-major.
+(ns phel-doom.io.render.texture
+  (:require phel-doom.io.render.palette :refer [wall-patterns])
+  (:require phel-doom.io.render.pixels :refer [half-mip])
+  (:require phel-doom.io.render.wall-texture-data :refer [wall-tex]))
+
+(def texture-size
+  "Edge length of every texture at native size."
+  64)
+
+(defn- bake
+  ;; Row-major pixels from `(f u v)`.
+  [f]
+  (let [px (php/array)]
+    (dotimes [v texture-size]
+      (dotimes [u texture-size] (php/apush px (f u v))))
+    px))
+
+(defn- mip-chain [px]
+  (let [m32 (half-mip {:w texture-size :h texture-size :px px})
+        m16 (half-mip m32)
+        m8  (half-mip m16)]
+    (php/array 64 px 32 (:px m32) 16 (:px m16) 8 (:px m8))))
+
+(defn- mips-by-size [px f]
+  (let [chain (mip-chain px)
+        out   (php/array)]
+    (foreach [i #php[0 2 4 6]]
+      (let [size (php/aget chain i)]
+        (php/aset out size (f (php/aget chain (php/+ i 1)) size))))
+    out))
+
+(defn- columns-of
+  ;; One entry past the end repeats the last texel, so a sample that rounds up
+  ;; to the edge length still lands inside the column.
+  [px ^int size]
+  (let [cols (php/array)]
+    (dotimes [u size]
+      (let [col (php/array)]
+        (dotimes [v size] (php/apush col (php/aget px (php/+ (php/* v size) u))))
+        (php/apush col (php/aget col (php/- size 1)))
+        (php/aset cols u col)))
+    cols))
+
+(defn- wall-texture [px] (mips-by-size px columns-of))
+
+;; ---------------------------------------------------------------------
+;; Walls
+;; ---------------------------------------------------------------------
+
+(def- stone-px (:px wall-tex))
+
+(defn- pattern-px
+  ;; Enlarge a 16x16 relief map 4x. The fleck grains each patch without
+  ;; touching the game's RNG.
+  [rows]
+  (bake (fn [u v]
+          (let [tone  (php/intval (php/aget (get rows (php/intdiv v 4)) (php/intdiv u 4)))
+                fleck (php/% (php/crc32 (php/. v "," u)) 8)]
+            (php/+ 234 (php/* 2 tone) (cond (php/=== fleck 0) -1 (php/=== fleck 1) 1 :else 0))))))
+
+(def- stone (wall-texture stone-px))
+
+;; Each is built when a level first needs it.
+(def- themed-walls (update-vals wall-patterns (fn [rows] (delay (wall-texture (pattern-px rows))))))
+
+(defn theme-walls
+  "Wall texture of a level theme. An unknown or missing theme gets base stone."
+  [theme]
+  (let [themed (get themed-walls theme)]
+    (if themed @themed stone)))
+
+(defn- frame-distance
+  ;; Texels between (u, v) and the nearest edge.
+  [^int u ^int v]
+  (php/min u v (php/- 63 u) (php/- 63 v)))
+
+(def door
+  "Amber metal door: rust border and frame with rivets, six planks, a mid rail."
+  (wall-texture
+   (bake (fn [u v]
+           (let [edge   (frame-distance u v)
+                 plank  (php/intdiv (php/- u 5) 9)
+                 groove (php/% (php/- u 5) 9)]
+             (cond
+               (php/< edge 2)                                        52
+               (and (php/=== edge 3)
+                    (php/=== (php/min u (php/- 63 u)) (php/min v (php/- 63 v)))) 214
+               (php/< edge 5)                                        88
+               (and (php/>= v 30) (php/<= v 32))                     94
+               (or (php/=== v 29) (php/=== v 33))                    130
+               (php/>= groove 7)                                     94
+               (php/=== groove 0)                                    214
+               (php/=== groove 6)                                    130
+               (php/=== 0 (php/% plank 2))                           166
+               :else                                                 172))))))
+
+(def boss-door
+  "Sealed boss exit: blood red with yellow hazard bars."
+  (wall-texture
+   (bake (fn [u v]
+           (cond
+             (php/< (frame-distance u v) 3)   52
+             (php/< (php/% (php/+ u v) 16) 5) 226
+             :else                            124)))))
+
+(defn- switch-texture [panel light]
+  ;; A lit T on a dark panel between two lit rails.
+  (wall-texture
+   (bake (fn [u v]
+           (let [off-centre (php/abs (php/- (php/* 2 u) 63))]
+             (cond
+               (or (php/< v 4) (php/> v 59))                          light
+               (and (php/>= v 18) (php/< v 25) (php/< off-centre 28)) light
+               (and (php/>= v 25) (php/< v 46) (php/< off-centre 9))  light
+               :else                                                  panel))))))
+
+(def switch-off "Unused switch: a cyan T." (switch-texture 23 51))
+(def switch-on "Used switch: a yellow T." (switch-texture 58 226))
+
+(defn solid
+  "One-colour texture, for the untextured render paths."
+  [code]
+  (let [out (php/array)]
+    (foreach [size [64 32 16 8]]
+      (let [cols (php/array)]
+        (dotimes [u size] (php/aset cols u (php/array_fill 0 (php/+ size 1) code)))
+        (php/aset out size cols)))
+    out))
+
+;; ---------------------------------------------------------------------
+;; Floor
+;; ---------------------------------------------------------------------
+
+(def- floor-mid 242)
+(def- floor-contrast 0.5)
+
+(def floor-mips
+  "Base stone at half contrast, keyed by edge length and row-major. At a
+   grazing angle the wall texture's dark cracks read as black speckle."
+  (mips-by-size
+   (bake (fn [u v]
+           (let [c (php/aget stone-px (php/+ (php/* v texture-size) u))]
+             (php/intval (php/round (php/+ floor-mid (php/* floor-contrast (php/- c floor-mid))))))))
+   (fn [px _] px)))
+
+;; ---------------------------------------------------------------------
+;; Level choice
+;; ---------------------------------------------------------------------
+
+(defn ^:pure mip-size
+  "Edge length of the level to sample when neighbouring pixels are `stride`
+   native texels apart. Stays native while the texture is magnified."
+  [^float stride]
+  (cond
+    (php/< stride 1.5) 64
+    (php/< stride 3.0) 32
+    (php/< stride 6.0) 16
+    :else              8))

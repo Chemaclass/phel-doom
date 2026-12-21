@@ -15,7 +15,7 @@ Local maps and packs skip the menu. `run-play` checks the whole pack before term
 
 1. **Size.** Ask `resized?` (SIGWINCH), then fork `stty size` only when `sample-size?` says so. `cap-dims` applies `--max-cols` / `--max-rows`. `redraw-if-resized` clears the screen on a size change.
 2. **Re-arm mouse** on a resize or every 120th frame, when the Mouse setting is on ([input.md](input.md#re-arming-mouse-reporting-issue-288)).
-3. **Render.** `draw-frame` calls `render!` with `frame-stats`, the render DTO. An unchanged paused frame stays on screen, unless the debug overlay is active. A changed world, viewport or pixel scale redraws it; gameplay always redraws. `adaptive-sleep!` fills the rest of the frame budget. `next-cal` feeds actual render times to auto calibration.
+3. **Render.** `draw-frame` calls `render!` with `frame-stats`, the render DTO. An unchanged paused frame stays on screen, unless the debug overlay is active. A changed world or viewport redraws it; gameplay always redraws. `wait-until!` then sleeps until the frame is due.
 4. **Input.** `drain-keys`, then `dt` from `ms-since` clamped by `clamp-frame-ms`. Under `--demo` / `--record`, `demo/resolve-frame!` swaps in or taps the recorded keys and ms (#64).
 5. **Edges.** `key-states` and `rising-edges`. `mouse-aim` and `wheel-weapon-step` read the same string; a left click ORs into `:fire` / `:fire-held`, the wheel into `:next-weapon` / `:prev-weapon`.
 6. **Quit check.** A replay out of frames, a confirmed `q` (`quit-confirmed?`) or `interrupted?` returns `:quit`. `interrupted?` is also where pending signals dispatch. Quitting from the pause page saves settings.
@@ -25,7 +25,7 @@ Local maps and packs skip the menu. `run-play` checks the whole pack before term
 10. **Effects.** Save settings when the pause page closes. Drain `:sfx` through `io/sound`, plus the heartbeat thump and the silence cue, all gated on `:sound-on`. Choose the [music arrangement](audio.md#background-ost) from the last encounter time. Sync playback with sound and pause changes.
 11. **Branch.** Pause-menu quit or restart, death, door, or `recur`.
 
-`recur` carries `world`, timing, the key snapshot, `[rows cols]`, calibration state, pointer position and poll counter.
+`recur` carries `world`, timing, the next deadline, the key snapshot, `[rows cols]`, pointer position and poll counter.
 
 While `:intro-secs` is positive, `frame-stats` reads the [opening banner](rendering.md#opening-banner) story from the campaign level catalogue. Loading a save preserves the remaining time. Endless and custom maps skip the story.
 
@@ -68,17 +68,16 @@ Physics details (collision in `physics/try-move`, the `:bob-phase` walk cycle) a
 
 ## Frame timing
 
-- **120 fps target.** `target-frame-us` returns 8333 µs at every size. It is a ceiling: `adaptive-sleep!` sleeps the remainder, floored at `min-yield-us` (1 ms), so a slow frame degrades smoothly toward render speed.
+- **120 fps target.** A frame is due every `perf/frame-seconds`, at every size. It is a ceiling: a slow frame just takes longer, and the loop still yields for `min-yield-us` (1 ms).
+- **Even spacing.** The loop sleeps until a deadline, not for a duration, and `perf/next-deadline` keeps deadlines a fixed step apart. Whatever the tick, the input read or a late wake-up costs comes out of the next wait. A loop that has fallen behind starts a new schedule instead of rushing frames to catch up.
 - **Clamped `dt`.** `clamp-frame-ms` caps a frame at `max-frame-ms` (100 ms, a ~10 fps floor) before it becomes `dt` (#278). One stall cannot tunnel the player through a 1-thick wall in the unswept physics step or drain every timer at once. Real frames sit well under the cap.
-- **`ms-since`** tags its arguments `^float` so Phel does not infer `int` from `* 1000` and truncate microtime values.
+- **`ms-since`** keeps fractions of a millisecond. Whole milliseconds dropped half of one per frame on average, about 5% at 120 fps: the game clock ran slow, and equal steps covered unequal time. It rounds to the microsecond so a recorded demo replays the exact `dt`.
 - **One `dt` per frame** for physics, AI and decay, so a frame's simulation stays consistent.
 - **Menu loops** (start, settings, intermission, end screens) sleep a flat `menu-frame-us` (16 ms, ~60 fps). They redraw on entry or resize; settings also redraw when the selected row or a value changes. Unchanged menus stay on screen without a background repaint.
 
-### Render size and auto pixel scale
+### Render size
 
-`cap-dims` (`core/perf`) shrinks the render area to `--max-cols` / `--max-rows`, leaving a blank border. Caps never grow past the terminal.
-
-With neither flag set (`opt-int` returns -1), auto mode fills the terminal and picks the detail level. The first `auto-cal-frames` (5) frames render at full detail under the intro splash; `next-cal` keeps the minimum render time, then `auto-pixel-scale` locks scale 1 (full detail) or 2 (pixel-doubled: half resolution, each scene cell painted as a 2x2 block, ~4x cheaper, same FOV). Scale 2 is only possible on a big screen (area beyond 200x45, `perf/big-screen?`). The measured time includes the terminal write, so the choice tracks real smoothness. A size change recalibrates. An explicit flag, even `0` (fill), opts out. See [performance.md](performance.md).
+The render fills the terminal. `cap-dims` (`core/perf`) shrinks it to `--max-cols` / `--max-rows`, leaving a blank border. Caps never grow past the terminal, and 0 or no flag means no cap.
 
 ## Resize: SIGWINCH, not polling (issue #459)
 

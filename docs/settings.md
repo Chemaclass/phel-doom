@@ -21,6 +21,10 @@ A terminal-derived default is not written to the file while the field still hold
 - **Sub-pixel** starts off on macOS Terminal.app (`$TERM_PROGRAM` = `Apple_Terminal`), which draws `▀` with row seams (#332), and on the Linux console (`$TERM` = `linux`), whose 16-colour palette folds `▀` foreground and background differently (#545). `PHEL_DOOM_SUBPIXEL=1` forces it on.
 - **HUD glyphs** starts as `ascii` when `LC_ALL` / `LC_CTYPE` / `LANG` is not UTF-8 (#471), or on the Linux console, whose font lacks the symbols (#545).
 
+### Changed defaults
+
+The file lists every field, so a default that was never touched looks the same as a choice. The file therefore carries a `version`. Files without one predate Quad detail and Texture filter being on by default: `load-settings` ignores those two values once, and the next save stamps the version. After that the player's choice holds.
+
 ## Fields
 
 | Field | Key | Type (default) | Effect |
@@ -35,16 +39,16 @@ A terminal-derived default is not written to the file while the field still hold
 | Sensitivity | `:sensitivity` | pct (50) | Mouselook multiplier `3 ^ ((pct - 50) / 50)` (#275): 0% = 1/3x, 50% = 1.0x, 100% = 3x. Geometric, so each end is the same ratio from neutral. |
 | High contrast | `:high-contrast` | bool (off) | Renders dim HUD elements (compass off-letters, empty heart pips, a healthy reserve count) bold white for washed-out terminals. |
 | Colorblind | `:colorblind` | enum (none) | none / deuteran / protan / tritan. Remaps the minimap keycard and door colours, the only glyphs told apart by colour alone. See [rendering.md](rendering.md#minimap-panel). |
-| Low detail | `:fast-walls` | bool (off) | One flat sample per wall and floor cell instead of a `▀` half-block: ~11-26% less render time, ~31-40% fewer bytes. For large terminals and slow machines. The key keeps its old name for save compatibility. |
-| Sub-pixel | `:subpixel` | bool (on) | `▀` half-block cells with two colours each. Off: one colour per cell, faster, less vertical detail. Turn it off where `▀` shows seams ([rendering.md](rendering.md#macos-terminalapp-compatibility)). |
-| Truecolor | `:truecolor` | bool (off) | 24-bit fog cells instead of the xterm-256 cube, so the fade has no banding. Needs a truecolor terminal. |
-| Quad detail | `:quad` | bool (off) | 2x2 quadrant glyphs where the four sub-pixels differ: smoother wall silhouettes, more horizontal floor detail. Needs Sub-pixel on. |
+| Low detail | `:fast-walls` | bool (off) | One colour per cell inside walls and floor, and no Quad detail: about a third fewer bytes per frame. For large terminals, slow machines and slow links. The key keeps its old name for save compatibility. |
+| Sub-pixel | `:subpixel` | bool (on) | `▀` half-block cells with two colours each. Off: one colour per cell, less vertical detail, no Quad detail. Turn it off where `▀` shows seams ([rendering.md](rendering.md#macos-terminalapp-compatibility)). |
+| Truecolor | `:truecolor` | bool (off) | 24-bit colour with a finer fog fade instead of the xterm-256 palette. Needs a truecolor terminal and sends about 60% more bytes. |
+| Quad detail | `:quad` | bool (on) | Two pixels per column: smoother wall edges, sharper monsters and textures. Needs Sub-pixel on and Low detail off. |
 | View bob | `:view-bob` | pct (0) | Walk-cycle head bob (#411), off at 0. Distance-driven: `:bob-phase` advances with ground covered and returns to 0 at rest. `view-bob-intensity` maps the percent to [0, 1] and `projection/bob-rows` scales that to a 1-2 row nod. Aim is unaffected: the hit gate uses true pitch. |
-| Room light | `:light` | bool (off) | Folds a per-cell room-light bias (#418) into the wall shade, so levels read as dark rooms with lit pools. Looked up once per column; +0.5-2.5% render ([rendering.md](rendering.md#per-column-shade-composition)). |
+| Room light | `:light` | bool (off) | Folds a per-cell room-light bias (#418) into the wall shade, so levels read as dark rooms with lit pools. Looked up once per column ([rendering.md](rendering.md#per-column-shade-composition)). |
 | HUD glyphs | `:glyphs` | enum (unicode) | unicode / ascii (#471). ascii swaps the keycard, heart, info and bullet glyphs for single-column stand-ins, for fonts that draw them as double-width tofu. |
-| Texture filter | `:texmip` | bool (off) | Picks a pre-filtered texture level per wall column (#462), replacing far-wall speckle with an average. |
+| Texture filter | `:texmip` | bool (on) | Uses shrunk textures at a distance (#462), so far walls and floor do not flicker as you move. |
 
-Every rendering option except Sub-pixel defaults off. Disabled options produce the shipped frame byte-for-byte. All but Room light and View bob have a `PHEL_DOOM_*` override for one run without changing the saved file. See [rendering.md](rendering.md#optional-render-modes) for overrides, scope and costs.
+All rendering options but Room light and View bob have a `PHEL_DOOM_*` override for one run without changing the saved file. See [rendering.md](rendering.md#optional-render-modes).
 
 ## Access
 

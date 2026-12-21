@@ -35,6 +35,19 @@
     (php/aget arr field)
     fallback))
 
+;; Written as `version`. Files without one predate the 2x2 renderer. They list
+;; every field, so `quad` and `texmip` read off there because that was the
+;; default, not because the player chose it.
+(def- file-version 2)
+
+(defn- drop-stale-defaults
+  ;; Read those two as absent once, so they take the new default. The next save
+  ;; stamps the version and the player's choice holds from then on.
+  [data]
+  (if (php/array_key_exists "version" data)
+    data
+    (php/array_diff_key data (php/array_flip (php/array "quad" "texmip")))))
+
 (defn- decode-field
   "One page field's value out of the decoded JSON array, keyword-ising
    the :enum kinds and falling back to its default when absent."
@@ -117,13 +130,14 @@
           (let [content (php/file_get_contents path)]
             (if (or (php/=== content false) (php/=== content ""))
               [(coerce-settings default-settings) #{}]
-              (let [data (php/json_decode content true)]
-                (if (php/is_array data)
-                  [(coerce-settings
-                    (reduce (fn [acc f] (assoc acc (:key f) (decode-field data f)))
-                            {}
-                            page-fields))
-                   (saved-keys data)]
+              (let [decoded (php/json_decode content true)]
+                (if (php/is_array decoded)
+                  (let [data (drop-stale-defaults decoded)]
+                    [(coerce-settings
+                      (reduce (fn [acc f] (assoc acc (:key f) (decode-field data f)))
+                              {}
+                              page-fields))
+                     (saved-keys data)])
                   [(coerce-settings default-settings) #{}]))))
           [(coerce-settings default-settings) #{}])]
     (apply-terminal-defaults coerced saved)))
@@ -157,6 +171,7 @@
   (let [s    (coerce-settings settings)
         auto @auto-fields
         arr  (php/array)]
+    (php/aset arr "version" file-version)
     (foreach [f page-fields]
       (let [k (:key f)
             v (get s k)]

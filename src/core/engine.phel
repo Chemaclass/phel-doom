@@ -74,41 +74,38 @@
     proj-dist
     (php// (php/* proj-dist width) fov-clamp-width)))
 
-;; Per-column FOV offset (atan) and its cos are pure functions of the
-;; ray's column index and the viewport width. They never change at
-;; runtime for a given width, so we memoize one PHP-array per width.
-;; The atom holds an idempotent build cache — same input always
-;; produces the same arrays — so it's effectively a lazy `def` and
-;; preserves the purity contract of cast-frame.
+;; Each ray's angular offset and its cosine depend only on the viewport width
+;; and the ray density, so one pair of tables is kept per combination.
 (def- offset-cache (atom {}))
 
-(defn- build-offset-tables [^int width]
+(defn- build-offset-tables [^int width ^int density]
   (let [center  (php/* 0.5 width)
         pd      (fov-proj-dist width)
+        rays    (php/* width density)
         offs    (php/array)
         cosoffs (php/array)]
-    (loop [col 0]
-      (when (php/< col width)
-        (let [o (php/atan (php// (php/- col center) pd))]
-          (php/aset offs col o)
-          (php/aset cosoffs col (php/cos o))
-          (recur (php/+ col 1)))))
+    (loop [ray 0]
+      (when (php/< ray rays)
+        (let [o (php/atan (php// (php/- (php// ray density) center) pd))]
+          (php/aset offs ray o)
+          (php/aset cosoffs ray (php/cos o))
+          (recur (php/+ ray 1)))))
     {:offsets offs :cos-offs cosoffs}))
 
-(defn- offset-tables-for [^int width]
-  (let [cache @offset-cache
-        hit   (get cache width)]
+(defn- offset-tables-for [^int width ^int density]
+  (let [k   (php/+ (php/* width 4) density)
+        hit (get @offset-cache k)]
     (if hit
       hit
-      (let [tables (build-offset-tables width)]
-        (swap! offset-cache assoc width tables)
+      (let [tables (build-offset-tables width density)]
+        (swap! offset-cache assoc k tables)
         tables))))
 
 ;; Single-slot cache for the most recent cast-frame result. Only
 ;; consulted (and only populated) when the world is paused: a paused
 ;; world freezes player position, angle, grid + door state, so the
 ;; cast is deterministically identical to the previous frame. Stored
-;; as a PHP array `[width scale x y angle result]` rather than a Phel
+;; as a PHP array `[width density x y angle result]` rather than a Phel
 ;; map so the key probe is six `php/===` comparisons — cheap enough
 ;; not to regress the active (unpaused) per-frame path.
 (def- pause-cast-cache (atom nil))
@@ -167,10 +164,10 @@
             :else                  (recur cx cy' sidex (php/+ sidey deltay))))))))
 
 (defn- do-cast
-  "Cast every column once; returns the parallel :dists / :hits / :sides
+  "Cast every ray once; returns the parallel :dists / :hits / :sides
    / :hxs / :hys map. Pure: no cache lookup, no atom touch. cast-frame
    wraps this with a paused-frame cache short-circuit."
-  [^map world ^int width ^int scale]
+  [^map world ^int width ^int density]
   (let [^array pgrid        (:pgrid world)
         {:keys [x y angle]} (:player world)
         ;; Player cell + its fractional offsets to the four cell
@@ -186,7 +183,8 @@
         ;; of a `getDefinition` singleton probe each DDA step.
         max-depth           max-depth
         dda-inf             dda-inf
-        tables              (offset-tables-for width)
+        tables              (offset-tables-for width density)
+        rays                (php/* width density)
         offsets             (:offsets tables)
         cos-offs            (:cos-offs tables)
         dists               (php/array)
@@ -195,8 +193,6 @@
         hxs                 (php/array)
         hys                 (php/array)
         wallxs              (php/array)
-        floordxs            (php/array)
-        floordys            (php/array)
         ;; Per-cast scratch register, reused every column. Slots:
         ;; [0]=dist [1]=hit [2]=side [3]=hx [4]=hy. The DDA writes it in
         ;; STATEMENT position (see below) so the writes land on the real
@@ -210,7 +206,7 @@
      ;; compile each to a per-column PHP closure capturing ~40 locals -
      ;; the documented closure tax (issue #345, docs/performance.md).
     (loop [col 0]
-      (when (php/< col width)
+      (when (php/< col rays)
         (let [a      (php/+ angle (php/aget offsets col))
               dirx   (php/cos a)
               diry   (php/sin a)
@@ -261,53 +257,28 @@
                       (php/aset hit-reg 2 1) (php/aset hit-reg 3 cx) (php/aset hit-reg 4 cy'))
                   :else
                   (recur cx cy' sidex (php/+ sidey deltay))))))
-          (let [rawd    (php/aget hit-reg 0)
-                d-corr  (php/* rawd coff)
-                h       (php/aget hit-reg 1)
-                side    (php/aget hit-reg 2)
-                hx      (php/aget hit-reg 3)
-                hy      (php/aget hit-reg 4)
+          (let [rawd   (php/aget hit-reg 0)
+                d-corr (php/* rawd coff)
+                h      (php/aget hit-reg 1)
+                side   (php/aget hit-reg 2)
+                hx     (php/aget hit-reg 3)
+                hy     (php/aget hit-reg 4)
                 ;; Texture U: fractional position along the wall face where
                 ;; the ray hit. Vertical face (side 0) -> frac of world-y at
                 ;; the hit; horizontal face (side 1) -> frac of world-x.
                 ;; Uses the raw (perpendicular) side distance, not the
-                ;; fish-eye-corrected one. In [0, 1) -> texture column. Both
-                ;; `if` branches are pure expressions, so this stays a
-                ;; ternary; one frac op reads its result.
-                wcoord  (if (php/=== side 0)
-                          (php/+ y (php/* rawd diry))
-                          (php/+ x (php/* rawd dirx)))
-                wallx   (php/- wcoord (php/floor wcoord))
-                ;; Floor-cast basis for this column: the ray direction
-                ;; divided by cos(offset). A floor cell at perpendicular
-                ;; distance `dperp` (a per-ROW constant the renderer knows)
-                ;; sits at world `player + dperp * (floordx, floordy)`, so
-                ;; the renderer needs no per-cell trig - just two mul-adds.
-                inv-cos (php// 1.0 coff)
-                floordx (php/* dirx inv-cos)
-                floordy (php/* diry inv-cos)]
-             ;; Replicate this sample across the next `scale` output
-             ;; columns: 1 fills exactly one cell, and the pixel-doubled
-             ;; renderer passes 2 (half the rays, each painted twice).
-             ;; Inner loop bound by `width` so a non-divisible tail (e.g.
-             ;; width=401, scale=2) doesn't overshoot. When scale>1 the
-             ;; fish-eye correction reuses the SAMPLE column's `offset`
-             ;; for every neighbour cell (the per-cell-accurate
-             ;; alternative would mean N atan + cos calls per sample).
-            (loop [c col fill 0]
-              (when (and (php/< c width) (php/< fill scale))
-                (php/aset dists c d-corr)
-                (php/aset hits c h)
-                (php/aset sides c side)
-                (php/aset hxs c hx)
-                (php/aset hys c hy)
-                (php/aset wallxs c wallx)
-                (php/aset floordxs c floordx)
-                (php/aset floordys c floordy)
-                (recur (php/+ c 1) (php/+ fill 1))))
-            (recur (php/+ col scale))))))
-    {:dists dists :hits hits :sides sides :hxs hxs :hys hys :wallxs wallxs
-     :floordxs floordxs :floordys floordys}))
+                ;; fish-eye-corrected one. In [0, 1) -> texture column.
+                wcoord (if (php/=== side 0)
+                         (php/+ y (php/* rawd diry))
+                         (php/+ x (php/* rawd dirx)))]
+            (php/aset dists col d-corr)
+            (php/aset hits col h)
+            (php/aset sides col side)
+            (php/aset hxs col hx)
+            (php/aset hys col hy)
+            (php/aset wallxs col (php/- wcoord (php/floor wcoord)))
+            (recur (php/+ col 1))))))
+    {:dists dists :hits hits :sides sides :hxs hxs :hys hys :wallxs wallxs}))
 
 (def visit-radius
   "Square radius (cells) around the player scanned each frame for
@@ -452,40 +423,39 @@
     (and (some? visited) (php/=== 1 (php/aget visited idx)))))
 
 (defn cast-frame
-  {:doc "Cast `width / scale` rays across the visible FOV and return a map
-         of parallel PHP arrays, one entry per OUTPUT screen column:
+  {:doc "Cast `density` rays per screen column across the visible FOV and return
+         a map of parallel PHP arrays, one entry per ray, left to right:
            :dists  fish-eye corrected wall distance
            :hits   cell value at the hit
            :sides  0 = vertical face, 1 = horizontal face (side-shading)
-           :hxs    integer x coord of the hit cell (brick-texture hash)
+           :hxs    integer x coord of the hit cell
            :hys    integer y coord of the hit cell
            :wallxs wall-hit fraction (texture U) in [0, 1)
-           :floordxs/:floordys floor-cast basis (ray dir / cos offset)
 
-         `scale` controls the ray-replication factor (see `do-cast`).
+         `width` is in columns and fixes the FOV; `density` only adds rays
+         between them, so ray `n * density` is column `n` at any density.
 
          While `(:paused world)` is truthy, the most recent cast is cached in
-         a private single-slot atom and reused as long as `width` / `scale` /
+         a private single-slot atom and reused as long as `width` / `density` /
          player x / y / angle and grid identity match. Pause overlays and
-         help-menu screens then pay zero cast cost per frame. Active (unpaused) frames pass through
-         to `do-cast` and never touch the cache, so the fast path is
-         unchanged."
+         help-menu screens then pay zero cast cost per frame. Active (unpaused)
+         frames pass through to `do-cast` and never touch the cache."
    :see-also ["cast-ray" "mark-visible-cells" "max-depth" "proj-dist"]
    :example "(:dists (cast-frame world 120 1)) ; => php-array of wall depths"}
-  [^map world ^int width ^int scale]
+  [^map world ^int width ^int density]
   (let [paused?             (:paused world)
         cached              (when paused? @pause-cast-cache)
         {:keys [x y angle]} (:player world)]
     (if (and cached
              (php/=== width  (php/aget cached 0))
-             (php/=== scale  (php/aget cached 1))
+             (php/=== density (php/aget cached 1))
              (php/=== x      (php/aget cached 2))
              (php/=== y      (php/aget cached 3))
              (php/=== angle  (php/aget cached 4))
              (php/=== (:grid world) (php/aget cached 6)))
       (php/aget cached 5)
-      (let [result (do-cast world width scale)]
+      (let [result (do-cast world width density)]
         (when paused?
           (reset! pause-cast-cache
-                  (php/array width scale x y angle result (:grid world))))
+                  (php/array width density x y angle result (:grid world))))
         result))))

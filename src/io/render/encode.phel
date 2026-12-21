@@ -1,0 +1,111 @@
+;; Canvas -> ANSI. Each terminal cell covers one or two canvas columns and two
+;; canvas rows; a block-element glyph shows two colours in it.
+;;
+;; The encoder tracks the pen (the terminal's current colours) and picks, per
+;; cell, the cheapest way to get the two colours on screen: reuse the pen,
+;; reuse it with the inverse glyph, or change only the half that differs.
+(ns phel-doom.io.render.encode)
+
+(def- quadrants
+  ;; Indexed by which quarters take the foreground: TL 8, TR 4, BL 2, BR 1.
+  ;; Mask 15 - m is the inverse glyph.
+  (php/array " " "▗" "▖" "▄" "▝" "▐" "▞" "▟" "▘" "▚" "▌" "▙" "▀" "▜" "▛" "█"))
+
+(def- top-half 12)
+
+(def- edge-contrast
+  ;; Squared luminance step between a cell's left and right halves from which
+  ;; it is drawn as a 2x2 block. Fainter steps are texture grain: splitting
+  ;; those costs bytes and makes flat walls crawl.
+  700)
+
+(defn quadrant-mask
+  "Which quarters of a 2x2 block take the foreground, from their luminance:
+   the ones brighter than average, or the top half when left and right barely
+   differ."
+  [^int tl ^int tr ^int bl ^int br]
+  (let [upper (php/- tl tr)
+        lower (php/- bl br)
+        total (php/+ (php/+ tl tr) (php/+ bl br))]
+    (if (php/< (php/+ (php/* upper upper) (php/* lower lower)) edge-contrast)
+      top-half
+      (php/| (php/| (if (php/>= (php/* 4 tl) total) 8 0) (if (php/>= (php/* 4 tr) total) 4 0))
+             (php/| (if (php/>= (php/* 4 bl) total) 2 0) (if (php/>= (php/* 4 br) total) 1 0))))))
+
+(defn- sample-offsets
+  ;; For each mask, the canvas offset of the pixel that stands for the quarters
+  ;; in it: the one touching all the others, else the first.
+  [^int w ^int right]
+  (let [tl 0 tr right bl w br (php/+ w right)]
+    (php/array tl br bl bl tr tr tr br tl tl tl bl tl tr tl tl)))
+
+(defn encode-canvas!
+  "Append the canvas to `parts` as `vh` rows of `vw` cells, each row ended by
+   a newline, with the colours reset at the end.
+
+   `per-cell` is the canvas columns under one cell (1 or 2). Rows
+   `hole-top`..`hole-bottom` stop at column `hole-left`: a panel painted
+   later owns the cells from there to the right edge."
+  [^:by-ref parts canvas ^int vw ^int vh ^int per-cell colours ^int hole-left ^int hole-top ^int hole-bottom]
+  (let [fg     (:fg colours)
+        bg     (:bg colours)
+        tone   (:tone colours)
+        glyphs quadrants
+        w      (php/* vw per-cell)
+        ;; Canvas offsets of a cell's right and lower pixels.
+        right  (php/- per-cell 1)
+        across (php/+ w right)
+        stands (sample-offsets w right)
+        ;; The pen carries over from row to row. -1 is "not set yet".
+        pen    (php/array -1 -1)]
+    (loop [r 0]
+      (when (php/< r vh)
+        (let [upper   (php/* (php/* 2 r) w)
+              row-end (if (and (php/>= r hole-top) (php/<= r hole-bottom)) hole-left vw)]
+          (loop [n 0 i upper pf (php/aget pen 0) pb (php/aget pen 1)]
+            (if (php/>= n row-end)
+              (do (php/aset pen 0 pf)
+                  (php/aset pen 1 pb))
+              (let [tl (php/aget canvas i)
+                    tr (php/aget canvas (php/+ i right))
+                    bl (php/aget canvas (php/+ i w))
+                    br (php/aget canvas (php/+ i across))
+                    m  (if (php/=== 0 (php/| (php/^ tl tr) (php/^ bl br)))
+                         12
+                         (quadrant-mask (php/aget tone tl) (php/aget tone tr) (php/aget tone bl) (php/aget tone br)))
+                    f  (if (php/=== m 12) tl (php/aget canvas (php/+ i (php/aget stands m))))
+                    b  (if (php/=== m 12) bl (php/aget canvas (php/+ i (php/aget stands (php/- 15 m)))))
+                    n' (php/+ n 1)
+                    i' (php/+ i per-cell)]
+                (cond
+                  (php/=== f b)
+                  (cond
+                    (php/=== b pb) (do (php/apush parts " ") (recur n' i' pf pb))
+                    (php/=== b pf) (do (php/apush parts "█") (recur n' i' pf pb))
+                    :else          (do (php/apush parts (php/aget bg b))
+                                       (php/apush parts " ")
+                                       (recur n' i' pf b)))
+                  (php/=== f pf)
+                  (do (when (php/!== b pb) (php/apush parts (php/aget bg b)))
+                      (php/apush parts (php/aget glyphs m))
+                      (recur n' i' pf b))
+                  (php/=== b pb)
+                  (do (php/apush parts (php/aget fg f))
+                      (php/apush parts (php/aget glyphs m))
+                      (recur n' i' f pb))
+                  (php/=== f pb)
+                  (do (when (php/!== b pf) (php/apush parts (php/aget fg b)))
+                      (php/apush parts (php/aget glyphs (php/- 15 m)))
+                      (recur n' i' b pb))
+                  (php/=== b pf)
+                  (do (php/apush parts (php/aget bg f))
+                      (php/apush parts (php/aget glyphs (php/- 15 m)))
+                      (recur n' i' pf f))
+                  :else
+                  (do (php/apush parts (php/aget fg f))
+                      (php/apush parts (php/aget bg b))
+                      (php/apush parts (php/aget glyphs m))
+                      (recur n' i' f b))))))
+          (php/apush parts "\n"))
+        (recur (php/+ r 1))))
+    (php/apush parts "\e[0m")))

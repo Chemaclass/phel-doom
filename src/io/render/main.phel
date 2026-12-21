@@ -1,19 +1,31 @@
-;; Render entry points: the per-frame frame->string pipeline, render! and
-;; the perf snapshot. Full-screen overlays live in io/render/screens.phel.
+;; Render entry points: one frame as a string, and `render!` which prints it.
+;;
+;; A frame is the 3D scene painted as pixels (scene, sprites, viewmodel),
+;; encoded to ANSI (encode), then the HUD overlays with absolute cursor moves
+;; (paint, hud). Full-screen menus live in io/render/screens.phel.
 (ns phel-doom.io.render.main
-  (:require phel-doom.io.render.buffer :refer [buf-mk buf-set buf-get buf-push])
-  (:require phel-doom.io.render.palette :refer [enemy-head enemy-body sprite-shadow heart-shade heart-shade-bright heart-glyph heart-glyph-bright armor-shade armor-shade-bright armor-glyph armor-glyph-bright armor-shard-shade armor-shard-shade-bright armor-shard-glyph armor-shard-glyph-bright ammo-shade ammo-shade-bright ammo-glyph ammo-glyph-bright berserk-shade berserk-shade-bright berserk-glyph berserk-glyph-bright invuln-shade invuln-shade-bright invuln-glyph invuln-glyph-bright soulsphere-shade soulsphere-shade-bright soulsphere-glyph soulsphere-glyph-bright backpack-shade backpack-shade-bright backpack-glyph backpack-glyph-bright shotgun-pickup-shade shotgun-pickup-bright shotgun-pickup-glyph shotgun-pickup-glyph-bright chaingun-pickup-shade chaingun-pickup-bright chaingun-pickup-glyph chaingun-pickup-glyph-bright bfg-pickup-shade bfg-pickup-bright bfg-pickup-glyph bfg-pickup-glyph-bright incinerator-pickup-shade incinerator-pickup-bright incinerator-pickup-glyph incinerator-pickup-glyph-bright rocket-pickup-shade rocket-pickup-bright rocket-pickup-glyph rocket-pickup-glyph-bright keycard-blue-shade keycard-blue-bright keycard-blue-glyph keycard-blue-glyph-bright keycard-red-shade keycard-red-bright keycard-red-glyph keycard-red-glyph-bright keycard-yellow-shade keycard-yellow-bright keycard-yellow-glyph keycard-yellow-glyph-bright shade-table shade-code-table shade-table-blood shade-code-table-blood theme-floor-code wall-patterns])
-  (:require phel-doom.io.render.frame-math :refer [enemy-shade-string enemy-textured-shade-string boss-col-paint aggro-distance enemy-aggro-head-string build-horizon-gradient build-themed-gradient build-themed-gradient-codes tex-fade-table tex-fade-tc bg-cell-cache halfblock halfblock-tc paint-bg quadblock build-sky-halfblock build-sky-codes-sub seam-darken-16 seam-darken-8 seam-darken-5 seam-shade! collect-enemy-projs collect-enemy-projs-pd layout pulse visuals-for-type enemy-front-visible-at?])
-  (:require phel-doom.io.render.wall-texture-data :refer [wall-tex])
-  (:require phel-doom.io.render.enemy-sprite :refer [half-mip sprite-for-type-lod sprite-fade sprite-fade-index sprite-col-x sprite-subcol-x enemy-sprite-cell enemy-sprite-quad])
-  (:require phel-doom.io.render.hud :refer [minimap-door-pulse minimap-rows minimap-frame hud-debug-line hud-line-str help-menu-string settings-menu-string pause-menu-string])
-  (:require phel-doom.io.render.paint :refer [paint-face-overlay paint-fortress-clues paint-checkpoint-arch paint-crosshair paint-intro-splash paint-locked-bump paint-blood-drops paint-rear-warning paint-low-ammo paint-reload-reminder paint-message paint-hint-strip paint-attack-telegraphs paint-save-flash paint-reload-ready paint-game-info paint-berserk-badge paint-invuln-badge paint-empty-click paint-heartbeat-vignette paint-hit-vignette paint-berserk-tint paint-heat-bar paint-kill-streak paint-compass paint-enemy-hp-flashes paint-hearts-hud paint-weapon-hud])
-  (:require phel-doom.io.render.sprites :refer [paint-blood-fx-into paint-pickups-into paint-projectiles-into paint-tracers-into build-blood-cols sprites-enabled?])
-  (:require phel-doom.core.engine :refer [cast-frame max-depth proj-dist])
-  (:require phel-doom.core.map :refer [cell-door cell-door-blue cell-door-red cell-door-boss cell-door-yellow cell-secret cell-switch-off cell-switch-on])
-  (:require phel-doom.core.combat :refer [fire-extralight fire-anim-seconds])
-  (:require phel-doom.core.projection :refer [char-aspect wall-px pitch-rows bob-rows])
-  (:require phel-doom.core.perf :refer [render-scale]))
+  (:require phel-doom.core.combat :refer [fire-anim-seconds fire-extralight])
+  (:require phel-doom.core.engine :refer [cast-frame])
+  (:require phel-doom.core.map :refer [cell-secret])
+  (:require phel-doom.core.projection :refer [bob-rows pitch-rows])
+  (:require phel-doom.io.render.encode :refer [encode-canvas!])
+  (:require phel-doom.io.render.frame-math :refer [collect-enemy-projs layout])
+  (:require phel-doom.io.render.glyph-art :refer [emit-layer! paint-text-art!])
+  (:require phel-doom.io.render.hud :refer [help-menu-string hud-debug-line hud-line-str minimap-door-pulse
+                                            minimap-frame minimap-rows pause-menu-string settings-menu-string])
+  (:require phel-doom.io.render.ink :refer [ink])
+  (:require phel-doom.io.render.paint :refer [paint-attack-telegraphs paint-berserk-badge paint-berserk-tint
+                                              paint-blood-drops paint-checkpoint-arch paint-compass paint-crosshair
+                                              paint-empty-click paint-enemy-hp-flashes paint-fortress-clues
+                                              paint-game-info paint-hearts-hud paint-heartbeat-vignette
+                                              paint-heat-bar paint-hint-strip paint-hit-vignette
+                                              paint-intro-splash paint-invuln-badge paint-kill-streak
+                                              paint-locked-bump paint-low-ammo paint-message paint-rear-warning
+                                              paint-reload-ready paint-reload-reminder paint-save-flash])
+  (:require phel-doom.io.render.scene :refer [backdrop new-view paint-floor! paint-seams! paint-walls!
+                                              wall-surfaces wash-blood!])
+  (:require phel-doom.io.render.sprites :refer [build-blood-cols nearest-enemies paint-billboards! sprites-enabled?])
+  (:require phel-doom.io.render.viewmodel :refer [paint-text-gun paint-weapon! weapon-sprite]))
 
 ;; =====================================================================
 ;; § Perf snapshot side-channel
@@ -34,1576 +46,225 @@
   []
   @perf-snapshot)
 
-(defn- record-cast-ms!
-  "Helper used by `frame->string` when :debug? is on. Stashes the
-   measured cast-phase time so `render!` can subtract it from total
-   frame time to get the render-phase slice. Skips the swap when the
-   atom is unset so the off path stays branch-free."
-  [^float ms]
-  (swap! perf-snapshot
-         (fn [snap] (if (nil? snap) {:cast-ms ms} (assoc snap :cast-ms ms)))))
+(defn- timed-cast
+  ;; Cast the frame, recording how long it took while the F3 overlay is on.
+  [world ^int vw ^int per-cell debug?]
+  (if debug?
+    (let [start (php/microtime true)
+          cast  (cast-frame world vw per-cell)]
+      (swap! perf-snapshot assoc :cast-ms (php/* (php/- (php/microtime true) start) 1000.0))
+      cast)
+    (cast-frame world vw per-cell)))
 
 ;; =====================================================================
-;; § Wall textures
+;; § Frame options
 ;; =====================================================================
 
-(def wall-tex-px
-  "Flat row-major xterm-256 palette array of the baked stone wall
-   texture, sampled per wall cell by (u, v)."
-  (:px wall-tex))
+(defn- env-on? [variable]
+  (php/=== "1" (php/getenv variable)))
 
-(def wall-tex-size
-  "Edge length of the baked wall texture. Every sample site derives its
-   index math from the CHOSEN level's size (see `wall-tex-mips`), never
-   from a literal, so a mipped column indexes its own smaller array."
-  64)
-
-(defn- texture-mips [pixels]
-  (let [m32 (half-mip {:w wall-tex-size :h wall-tex-size :px pixels})
-        m16 (half-mip m32)
-        m8  (half-mip m16)]
-    {64 pixels 32 (:px m32) 16 (:px m16) 8 (:px m8)}))
-
-(def wall-tex-mips
-  "Base stone at native size and three box-filtered sizes, keyed by edge length."
-  (texture-mips wall-tex-px))
-
-(defn- pattern-mips [rows]
-  (let [pixels (php/array)
-        size   wall-tex-size]
-    (dotimes [v size]
-      (let [row (get rows (php/intdiv v 4))]
-        (dotimes [u size]
-          (let [tone  (php/intval (php/aget row (php/intdiv u 4)))
-                ;; A little grain within each 4x4 patch, independent of the game RNG.
-                fleck (php/% (php/crc32 (php/. v "," u)) 8)
-                grain (cond (php/=== fleck 0) -1 (php/=== fleck 1) 1 :else 0)]
-            (php/apush pixels (php/+ 234 (php/* 2 tone) grain))))))
-    (texture-mips pixels)))
-
-(def- themed-wall-mips (update-vals wall-patterns pattern-mips))
-
-(defn wall-mip-size
-  "Edge length of the wall-texture level to sample for a wall whose
-   projected height is `screen-rows` SUB-rows (2 per scene cell at full
-   detail, 4 in the pixel-doubled scene - the caller passes the right
-   one, or the level lands two steps off in px2).
-
-   Same oversampling thresholds the sprite LOD uses: drop a level once
-   the source is 3x denser than the box, so native is kept until the
-   sampling is genuinely oversampled. `filter?` false pins 64, which
-   makes every downstream expression identical to the pre-#462 literal
-   math."
-  [^bool filter? ^int screen-rows]
-  (if (not filter?)
-    wall-tex-size
-    (let [r (php/max 1 screen-rows)]
-      (cond
-        (php/>= wall-tex-size (php/* 24 r)) 8
-        (php/>= wall-tex-size (php/* 6 r))  16
-        (php/>= wall-tex-size (php/* 3 r))  32
-        :else                               64))))
-
-(def floor-tex-mid
-  "Mid-grey the floor texture is contrast-compressed toward (~texture mean)."
-  242)
-
-(def floor-tex-soften
-  "Contrast factor (0..1) for the floor copy of the stone texture. The
-   flat's hard dark cracks (codes ~232-236), sampled at the floor plane's
-   2× vertical grazing angle, read as harsh black speckle down long
-   corridors. The floor (only) samples a softened copy that lerps each
-   texel toward `floor-tex-mid`, so cracks calm to a gentle mottle while
-   the walls keep full contrast. 1.0 = identical to walls, 0.0 = flat grey."
-  0.5)
-
-(def floor-tex-px
-  "Contrast-softened copy of `wall-tex-px` sampled by the floor plane only
-   (see `floor-tex-soften`). Each texel is lerped toward `floor-tex-mid`
-   and clamped into the grayscale ramp. Built once at load; the floor path
-   then pays nothing extra (same single `aget` as before, different array)."
-  (let [n (php/count wall-tex-px)
-        a (php/array)]
-    (loop [i 0]
-      (when (php/< i n)
-        (let [c  (php/aget wall-tex-px i)
-              c' (php/intval (php/round (php/+ floor-tex-mid
-                                               (php/* (php/- c floor-tex-mid) floor-tex-soften))))]
-          (php/aset a i (php/max 232 (php/min 255 c'))))
-        (recur (php/+ i 1))))
-    a))
-
-(def floor-tex-mips
-  "Box-filtered floor sizes always come from softened base stone."
-  (texture-mips floor-tex-px))
-
-(defn floor-mip-size
-  "Edge length of the floor-texture level to sample at perpendicular
-   ground distance `d` (#462).
-
-   The floor is sampled by wrapping world coordinates into the texture,
-   so a screen cell at distance d covers roughly d times the world span
-   one at distance 1 does - which means the texel density under a far
-   row climbs linearly with d. Same 3x / 6x / 24x oversampling ladder
-   the wall and sprite levels use, expressed in that distance.
-
-   `filter?` false pins 64, which makes every downstream expression
-   identical to the literal math it replaced."
-  [^bool filter? ^float d]
-  (if (not filter?)
-    wall-tex-size
-    (cond
-      (php/>= d 24.0) 8
-      (php/>= d 6.0)  16
-      (php/>= d 3.0)  32
-      :else           64)))
-
-(def door-tex-px
-  "Procedural 64×64 amber metal door texture (flat row-major xterm-256
-   colour-cube codes), sampled by the same per-cell (u, v) path as the
-   stone walls. Layout: dark rust outer border (52) with a red-rust frame
-   ring (88) and four corner rivets (214); the body is six vertical planks
-   (alternating 166/172 fills, 214 left-edge highlight, 130 right-edge
-   shadow, 94 grooves) split by a horizontal mid rail — the classic
-   two-panel DOOM door silhouette. All codes live in the 16-231 colour
-   cube so `tex-fade-table` distance fog darkens them hue-true. Built
-   once at load; deterministic."
-  (let [a (php/array)]
-    (loop [v 0]
-      (when (php/< v 64)
-        (loop [u 0]
-          (when (php/< u 64)
-            (let [pu (php/% (php/- u 5) 9)
-                  pi (php/intdiv (php/- u 5) 9)
-                  c  (cond
-                       ;; outer border ring (52 = dark rust; 58 would be
-                       ;; olive and reads green against the amber body)
-                       (or (php/< u 2) (php/> u 61) (php/< v 2) (php/> v 61)) 52
-                       ;; corner rivets on the frame
-                       (and (or (php/=== u 3) (php/=== u 60))
-                            (or (php/=== v 3) (php/=== v 60)))                214
-                       ;; frame ring (red-rust, same family as the border:
-                       ;; 94 here reads olive next to the amber planks)
-                       (or (php/< u 5) (php/> u 58) (php/< v 5) (php/> v 58)) 88
-                       ;; horizontal mid rail + its lighter lips
-                       (and (php/>= v 30) (php/<= v 32))                      94
-                       (or (php/=== v 29) (php/=== v 33))                     130
-                       ;; vertical plank grooves + edge shading
-                       (php/>= pu 7)                                          94
-                       (php/=== pu 0)                                         214
-                       (php/=== pu 6)                                         130
-                       ;; plank fill, alternating warmth per plank
-                       (php/=== 0 (php/% pi 2))                               166
-                       :else                                                  172)]
-              (php/aset a (php/+ (php/* v 64) u) c))
-            (recur (php/+ u 1))))
-        (recur (php/+ v 1))))
-    a))
-
-(defn- wall-textures-enabled?
-  "Textured walls are ON by default; PHEL_DOOM_FLAT_WALLS=1 forces the
-   old flat-shaded stone (A/B compare, or taste). Resolved per frame."
-  []
-  (not (php/=== "1" (php/getenv "PHEL_DOOM_FLAT_WALLS"))))
-
-(defn- floor-textures-enabled?
-  "Textured floor (floor-casting) is ON by default; PHEL_DOOM_FLAT_FLOOR=1
-   forces the old flat grey floor gradient. Also gated by the wall-texture
-   flag (no point casting a floor texture with textures off)."
-  []
-  (not (php/=== "1" (php/getenv "PHEL_DOOM_FLAT_FLOOR"))))
-
-(defn- texmip-on?
-  "Texture filter (#462) for this frame: the setting, ORed with the
-   PHEL_DOOM_TEXMIP env override.
-
-   A plain call, not an `if` / `or` in the caller's binding value - both
-   of those closure-compile there, and frame->string's closure count is a
-   tracked guard (docs/performance.md)."
+(defn frame-options
+  "Settle the video settings in `stats` against the PHEL_DOOM_* overrides:
+     :console?    16-colour Linux console: solid colours, whole cells
+     :per-cell    canvas columns per terminal column: 2 with Quad detail
+     :coarse?     one colour per cell inside surfaces
+     :snap?       wall edges on whole cells
+     :filter?     pre-filtered textures at a distance
+     :truecolor?  24-bit colour
+     :textured? :floor-textured?
+   Low detail and Sub-pixel off both rule out Quad detail."
   [stats]
-  (if (php/=== "1" (php/getenv "PHEL_DOOM_TEXMIP"))
-    true
-    (boolean (get stats :texmip?))))
+  (let [console?  (boolean (:linux-console? stats))
+        subpixel? (and (not console?)
+                       (not (env-on? "PHEL_DOOM_NO_SUBPIXEL"))
+                       (not (php/=== false (:subpixel stats))))
+        coarse?   (or (not subpixel?) (boolean (:fast-walls stats)) (env-on? "PHEL_DOOM_FLAT_WALLTEX"))
+        quad?     (and (not coarse?)
+                       (not (env-on? "PHEL_DOOM_NO_QUAD"))
+                       (or (env-on? "PHEL_DOOM_QUAD") (boolean (:quad stats))))
+        textured? (and (not console?) (not (env-on? "PHEL_DOOM_FLAT_WALLS")))]
+    {:console?        console?
+     :per-cell        (if quad? 2 1)
+     :coarse?         coarse?
+     :snap?           (not subpixel?)
+     :filter?         (or (env-on? "PHEL_DOOM_TEXMIP") (boolean (:texmip? stats)))
+     :truecolor?      (and (not console?)
+                           (not (env-on? "PHEL_DOOM_NO_TRUECOLOR"))
+                           (or (env-on? "PHEL_DOOM_TRUECOLOR") (boolean (:truecolor stats))))
+     :textured?       textured?
+     :floor-textured? (and textured? (not (env-on? "PHEL_DOOM_FLAT_FLOOR")))}))
 
-(defn- subpixel-enabled?
-  "Half-block sub-pixel rendering (▀ with independent top/bottom colours,
-   2× vertical resolution on floor / walls / sky) is ON by default.
-   PHEL_DOOM_NO_SUBPIXEL=1 forces the old one-colour-per-cell paths for an
-   A/B perf baseline or terminals whose font lacks the ▀ block glyph.
-   Resolved once per frame."
-  []
-  (not (php/=== "1" (php/getenv "PHEL_DOOM_NO_SUBPIXEL"))))
-
-(defn- no-truecolor?
-  "PHEL_DOOM_NO_TRUECOLOR=1 hard-disables the 24-bit fog path regardless
-   of the :truecolor setting — the escape hatch for terminals without
-   truecolor support. Resolved per frame."
-  []
-  (php/=== "1" (php/getenv "PHEL_DOOM_NO_TRUECOLOR")))
-
-(defn- force-truecolor?
-  "PHEL_DOOM_TRUECOLOR=1 forces the 24-bit fog path on without touching
-   saved settings (A/B compare, screenshots). Resolved per frame."
-  []
-  (php/=== "1" (php/getenv "PHEL_DOOM_TRUECOLOR")))
-
-(defn- no-quad?
-  "PHEL_DOOM_NO_QUAD=1 hard-disables the 2×2 quadrant floor regardless of
-   the :quad-floor setting (escape hatch / perf baseline). Per frame."
-  []
-  (php/=== "1" (php/getenv "PHEL_DOOM_NO_QUAD")))
-
-(defn- force-quad?
-  "PHEL_DOOM_QUAD=1 forces the quadrant floor on without touching saved
-   settings (A/B compare, screenshots). Per frame."
-  []
-  (php/=== "1" (php/getenv "PHEL_DOOM_QUAD")))
-
-(defn- flat-walltex-on?
-  "Dev / bench override for the `Low detail` player setting (fidelity-for-speed,
-   crisp-edge): PHEL_DOOM_FLAT_WALLTEX=1 forces the low-detail path on without
-   touching saved settings, so local/bench.phel + an A/B compare can toggle it.
-   The player path is the `:fast-walls` setting (kept that key name for
-   save-file back-compat) threaded via stats; frame->string ORs the two. Low
-   detail paints both the wall AND the floor INTERIOR as one flat colour (single
-   texel) instead of a two-sample ▀ half-block, removing the bulk of the
-   per-sub-row wall + floor texture sampling on the hottest render path. The wall
-   seam mixer still runs, so the wall SILHOUETTE / top-bottom edges keep their
-   sub-pixel precision - only the interior textures lose vertical half-row
-   detail. Sky and sprites are untouched. Both unset = byte-identical to the
-   shipped renderer (golden frame hashes unchanged). Full-detail (non-px2) only.
-   Resolved once per frame."
-  []
-  (php/=== "1" (php/getenv "PHEL_DOOM_FLAT_WALLTEX")))
-
-(def floor-cast-k
-  "Numerator of the floor-cast perpendicular distance: a floor cell `p`
-   pixels below the horizon at eye height 0.5 sits at perp-distance
-   `floor-cast-k / p` = `proj-dist * 0.5 / char-aspect`."
-  (php// (php/* proj-dist 0.5) char-aspect))
-
-(defn- build-floor-dperp
-  "Per-row perpendicular ground distance for floor-casting. Row centres
-   below the horizon (`vh/2`) map to `k / (row+0.5 - vh/2)`, clamped to
-   `max-depth`. Rows at/above the horizon get `max-depth` (never sampled
-   as floor — walls/sky cover them). One pass over vh.
-   `k` is the floor-cast numerator (`floor-cast-k`).
-   `pr` (scene rows, default 0) shears the horizon down/up for look
-   up/down so the floor plane tracks the pitched wall band; pr=0 keeps
-   the table identical."
-  [^int vh ^float k & [pr-arg]]
-  (let [pitch-offset (or pr-arg 0)
-        arr          (php/array)
-        center       (php/+ (php/* 0.5 vh) pitch-offset)]
-    (loop [r 0]
-      (when (php/< r vh)
-        (let [p (php/- (php/+ r 0.5) center)]
-          (php/aset arr r (if (php/<= p 0.0)
-                            max-depth
-                            (php/min max-depth (php// k p)))))
-        (recur (php/+ r 1))))
-    arr))
-
-;; Seam accent depths live as hue-true darken LUTs in frame-math
-;; (seam-darken-16 / -8 / -5): base line 16 steps, wall shoulder +
-;; first floor sub-row 8, sky lip 5. LUTs (not plain subtraction)
-;; because door texels are colour-cube codes where `code - n` would
-;; jump hue instead of darkening.
-
-(def floor-darken
-  "Shade steps the textured floor sits below a wall at the same distance.
-   The floor is lit at a grazing angle and reads as in-shadow stone; a
-   few steps darker also calms the high-frequency texel aliasing near the
-   camera so the floor reads as ground, not noise."
-  4)
-
-(defn- build-floor-level
-  "Per-row fog level (0..23) for the textured floor, from `build-floor-dperp`.
-   Same gamma falloff as the walls, pulled `floor-darken` steps darker so
-   the ground reads as shadowed stone distinct from the lit walls."
-  [floor-dperp ^int vh]
-  (let [arr (php/array)]
-    (loop [r 0]
-      (when (php/< r vh)
-        (let [d (php/aget floor-dperp r)]
-          (php/aset arr r (php/max 0
-                                   (php/min 23
-                                            (php/- (php/intval (php/* (php/pow (php/- 1.0 (php/min 1.0 (php// d max-depth))) 0.6) 23))
-                                                   floor-darken)))))
-        (recur (php/+ r 1))))
-    arr))
-
-(def floor-cast-k-sub
-  "Floor-cast numerator at sub-pixel (2×) vertical resolution. Doubling
-   the vertical pixel density halves the per-pixel drop below the horizon,
-   so the perp-distance numerator doubles to keep the same world point."
-  (php/* 2.0 floor-cast-k))
-
-(defn- build-floor-dperp-sub
-  "Per-SUB-ROW perpendicular ground distance for the half-block floor.
-   Indexes 0..2vh-1; the horizon sits at sub-row `vh`. Sub-rows below it
-   map to `k / (s+0.5 - vh)`, clamped to `max-depth`; sub-rows at/above
-   the horizon get `max-depth` (never sampled as floor). `k` is the
-   projection numerator for ONE sub-row of drop (`floor-cast-k-sub`,
-   sub-row = half a terminal row). The pixel-doubled renderer passes
-   `vh` = 2x its scene height so the table covers its 4-per-scene-row
-   sub-pixel space - the same sub-pixel density as full detail. `pr`
-   (SCENE rows, default 0) shears the sub-row horizon by `2·pr` for look
-   up/down so the floor tracks the pitched wall sub-bounds; pr=0 keeps
-   the table identical."
-  [^int vh ^float k & [pr-arg]]
-  (let [pitch-offset (or pr-arg 0)
-        arr          (php/array)
-        sub          (php/* 2 vh)
-        center       (php/+ (php/* 1.0 vh) (php/* pitch-offset 2))]
-    (loop [s 0]
-      (when (php/< s sub)
-        (let [p (php/- (php/+ s 0.5) center)]
-          (php/aset arr s (if (php/<= p 0.0)
-                            max-depth
-                            (php/min max-depth (php// k p)))))
-        (recur (php/+ s 1))))
-    arr))
-
-(defn- build-floor-level-sub
-  "Per-SUB-ROW fog level (0..23) for the half-block floor, from
-   `build-floor-dperp-sub`. Same gamma + `floor-darken` as the cell-res
-   `build-floor-level`, just sampled at 2× vertical resolution."
-  [floor-dperp-sub ^int vh]
-  (let [arr (php/array)
-        sub (php/* 2 vh)]
-    (loop [s 0]
-      (when (php/< s sub)
-        (let [d (php/aget floor-dperp-sub s)]
-          (php/aset arr s (php/max 0
-                                   (php/min 23
-                                            (php/- (php/intval (php/* (php/pow (php/- 1.0 (php/min 1.0 (php// d max-depth))) 0.6) 23))
-                                                   floor-darken)))))
-        (recur (php/+ s 1))))
-    arr))
+(defn- haze-for-lives
+  ;; Shade steps the walls sink into the dark as health runs out. `lives` is
+  ;; the half-heart pool; the haze sets in over the last three hearts.
+  [^int lives]
+  (cond
+    (php/<= lives 0) 0
+    (php/<= lives 2) 6
+    (php/<= lives 4) 3
+    (php/<= lives 6) 1
+    :else            0))
 
 ;; =====================================================================
-;; § Per-column wall shading
+;; § Scene
 ;; =====================================================================
 
-(defn- compute-wall-shades
-  "Per-column wall shading. Builds and returns eleven PHP-array buffers:
-   wall top + bottom screen rows (:tops :bots), precomputed cell strings
-   for the wall body (:normal), the top/bot half-block edges and the
-   top/bot ambient-shadow band, the per-column wall-texture sampling
-   state (:tex-u :tex-level :tex-px), and the projected wall height in
-   scene rows (:wall-h, floored at 1).
+(defn- mark-console-secrets!
+  ;; The console has no texture to run out of step, so a secret wall shows a
+  ;; dotted top edge instead.
+  [^:by-ref layer cast wall-top ^int vw]
+  (let [{:keys [hits sides]} cast]
+    (dotimes [c vw]
+      (when (php/=== cell-secret (php/aget hits c))
+        (php/aset layer (php/+ (php/* (php/intdiv (php/aget wall-top c) 2) vw) c)
+                  (if (php/=== 0 (php/aget sides c)) "\e[0;30;47m." "\e[0;30;46m."))))))
 
-   PHP arrays are pass-by-value in fn args, so the buffers are CREATED
-   inside this fn and returned in a map; the caller destructures to
-   keep the same names it used previously.
-
-   `cast`       ray-cast outputs {:dists :hits :sides}
-   `palette`    {:stbl :ctbl :wall-mips :door-shade-now :door-code-now
-                 :door-tex-boost
-                 :boss-door-shade-now :boss-door-code-now :boss-unlocked?
-                 :sky-code-grad :floor-code-grad
-                 :blood-sky-code-grad :blood-floor-code-grad}
-   `blood-cols` per-col directional blood mask (from build-blood-cols)
-   `haze-shift` shade-table steps to pull walls toward black (int, top
-                23). Usually >= 0 (the near-death haze); a firing frame's
-                muzzle extralight (#413) can drive it slightly negative,
-                brightening walls - the idx clamp below absorbs it. Doors
-                are kept bright as a nav cue.
-   `pd`         wall-height projection numerator: `proj-dist` at full
-                detail, half of it in pixel-doubled mode (scene rows are
-                two terminal rows tall, so heights halve to keep the
-                same on-screen wall size).
-   `pr`         look up/down horizon shear in scene rows (default 0):
-                added to every wall top so the whole wall band slides
-                down (look up) / up (look down) with the sky/floor
-                split. pr=0 keeps the shading byte-identical."
-  [vw vh haze-shift cast palette blood-cols ^float pd & [pr-arg light-grid gw texmip? subrows]]
-  (let [{:keys [dists hits sides wallxs hxs hys]}                      cast
-        {:keys [stbl ctbl wall-mips door-shade-now door-code-now
-                door-tex-boost
-                boss-door-shade-now boss-door-code-now boss-unlocked?
-                sky-code-grad floor-code-grad
-                blood-sky-code-grad blood-floor-code-grad linux-console?]} palette
-        tops                                                           (buf-mk)
-        bots                                                           (buf-mk)
-        normal                                                         (buf-mk)
-        top-edge                                                       (buf-mk)
-        bot-edge                                                       (buf-mk)
-        top-shadow                                                     (buf-mk)
-        bot-shadow                                                     (buf-mk)
-        ;; Per-column wall-texture sampling state. `tex-u` is the
-        ;; texture column (0..63) from the ray's wall-hit fraction;
-        ;; `tex-level` is the 0..23 distance/side brightness used to fog
-        ;; the texture, or -1 to mark a cell that is NOT textured (boss
-        ;; door or a blood-band column — those keep the flat `normal`
-        ;; shade so the red wash / nav glyphs stay clean). `tex-px` is
-        ;; the texel array the column samples: the themed wall texture,
-        ;; or the amber door texture on door columns.
-        tex-u                                                          (buf-mk)
-        tex-level                                                      (buf-mk)
-        tex-px                                                         (buf-mk)
-        ;; Edge length of the texture level this column samples (#462).
-        ;; Rides beside `tex-px` because the per-cell index math needs the
-        ;; size the chosen array actually has; with the filter off every
-        ;; column is 64 and the math is bit-for-bit what it was.
-        tex-sz                                                         (buf-mk)
-        ;; Per-column wall height, floored at 1 (same safety clamp the
-        ;; per-cell texture samplers used to apply themselves). `bot -
-        ;; top` is column-constant, so precomputing it here turns the
-        ;; non-mix wall-texture branch's per-ROW `(max 1 (- bot top))`
-        ;; in emit-scene-px1 into one `aget`.
-        wall-h-buf                                                     (buf-mk)
-        pitch-offset                                                             (or pr-arg 0)
-        ;; Column-loop invariant: vh-1 is used in sky-edge-row and
-        ;; flr-edge-row (both per-column). Hoisting saves 2*vw
-        ;; subtractions per compute-wall-shades call.
-        vh-1                                                           (php/- vh 1)
-        ;; Aliased into locals: a bare def reference inside the column loop
-        ;; compiles to a getDefinition probe per column (the reason
-        ;; max-depth / dda-inf are aliased in engine.phel).
-        c-door                                                         cell-door
-        c-door-blue                                                    cell-door-blue
-        c-door-red                                                     cell-door-red
-        c-door-boss                                                    cell-door-boss
-        c-door-yellow                                                  cell-door-yellow
-        c-secret                                                       cell-secret
-        c-switch-off                                                   cell-switch-off
-        c-switch-on                                                    cell-switch-on
-        ;; Aliased like the cell codes: read once per call, not per column.
-        mip?                                                           (boolean texmip?)
-        subrows-                                                       (or subrows 2)]
-    (loop [col 0]
-      (when (php/< col vw)
-        (let [dist         (buf-get dists col)
-              wall-h       (php/min vh (php/intval (wall-px pd dist)))
-              top          (php/+ (php/intdiv (php/- vh wall-h) 2) pitch-offset)
-              blood?       (php/> (buf-get blood-cols col) 0.4)
-              stbl-l       (if blood? shade-table-blood stbl)
-              ctbl-l       (if blood? shade-code-table-blood ctbl)
-              ;; Sample the gradient code at the exact row of each seam
-              ;; cell so the ▀ top-half blends the true sky shade at that
-              ;; row (not a flat dark-236), eliminating the dark-dot
-              ;; artifact where bright gradient meets flat edge code.
-              sky-edge-row (php/max 0 (php/min vh-1 top))
-              flr-edge-row (php/max 0 (php/min vh-1 (php/- (php/+ top wall-h) 1)))
-              sky-edge-c   (buf-get (if (and blood? blood-sky-code-grad)
-                                      blood-sky-code-grad
-                                      sky-code-grad)
-                                    sky-edge-row)
-              flr-edge-c   (buf-get (if (and blood? blood-floor-code-grad)
-                                      blood-floor-code-grad
-                                      floor-code-grad)
-                                    flr-edge-row)
-              h            (buf-get hits col)
-              ;; Texture level for this column (#462), bound HERE and not
-              ;; in a nested let inside the wall branch: a `let` down
-              ;; there compiles to a PHP closure capturing the whole
-              ;; column scope, once per column per frame - the tax
-              ;; docs/performance.md opens with. Off -> 64, so the sample
-              ;; math below is the literal arithmetic it always was.
-              tsz          (wall-mip-size mip? (php/* subrows- wall-h))]
-          (buf-set tops col top)
-          (buf-set bots col (php/+ top wall-h))
-          (buf-set wall-h-buf col (php/max 1 wall-h))
-          (buf-set tex-level col -1)            ; default: not textured
-          (cond
-            linux-console?
-            (let [shade (cond
-                          (and (php/=== c-door-boss h) (not boss-unlocked?))                        "\e[41m "
-                          (php/=== c-door-blue h)                                                   "\e[44m "
-                          (php/=== c-door-red h)                                                    "\e[41m "
-                          (or (php/=== c-door h) (php/=== c-door-yellow h) (php/=== c-door-boss h)) "\e[43m "
-                          (php/=== (buf-get sides col) 0)                                           "\e[47m "
-                          :else                                                                     "\e[46m ")]
-              (buf-set normal col shade)
-              (buf-set top-edge col (if (php/=== c-secret h)
-                                      (if (php/=== (buf-get sides col) 0) "\e[0;30;47m." "\e[0;30;46m.")
-                                      shade))
-              (buf-set bot-edge col shade)
-              (buf-set top-shadow col shade)
-              (buf-set bot-shadow col shade))
-            (or (php/=== c-switch-off h) (php/=== c-switch-on h))
-            (let [on?   (php/=== c-switch-on h)
-                  panel (if on? "\e[48;5;58m " "\e[48;5;23m ")
-                  mark  (if on? "\e[48;5;58;38;5;226mT" "\e[48;5;23;38;5;51mT")
-                  edge  (if on? "\e[48;5;226m " "\e[48;5;51m ")]
-              (buf-set normal col (if (php/< (php/abs (php/- (buf-get wallxs col) 0.5)) 0.08) mark panel))
-              (buf-set top-edge col edge)
-              (buf-set bot-edge col edge)
-              (buf-set top-shadow col panel)
-              (buf-set bot-shadow col panel))
-            ;; Boss door stays blood-red ONLY while the boss lives; once
-            ;; killed (held-keys gains :boss) it falls through to the
-            ;; regular orange textured door so it reads as walk-through.
-            (and (php/=== c-door-boss h) (not boss-unlocked?))
-            (do (buf-set normal      col boss-door-shade-now)
-                (buf-set top-edge    col (php/. "\e[48;5;" boss-door-code-now ";38;5;" sky-edge-c "m▀"))
-                (buf-set bot-edge    col (php/. "\e[48;5;" flr-edge-c ";38;5;" boss-door-code-now "m▀"))
-                (buf-set top-shadow  col boss-door-shade-now)
-                (buf-set bot-shadow  col boss-door-shade-now))
-            (or (php/=== c-door h) (php/=== c-door-blue h) (php/=== c-door-red h)
-                (php/=== c-door-yellow h) (php/=== c-door-boss h))
-            (do (buf-set normal      col door-shade-now)
-                (buf-set top-edge    col (php/. "\e[48;5;" door-code-now ";38;5;" sky-edge-c "m▀"))
-                (buf-set bot-edge    col (php/. "\e[48;5;" flr-edge-c ";38;5;" door-code-now "m▀"))
-                (buf-set top-shadow  col door-shade-now)
-                (buf-set bot-shadow  col door-shade-now)
-                ;; Textured door: same gamma distance fog + EW side
-                ;; shading as the stone walls, but floored at level 8
-                ;; (a door is the nav cue — it never fades to black)
-                ;; and immune to the near-death haze. The door pulse
-                ;; rides the fog level via `door-tex-boost` instead of
-                ;; swapping paint strings. Blood-band columns keep the
-                ;; flat striped door (the seam mixer's sky/floor codes
-                ;; are grayscale-only).
-                (when (not blood?)
-                  (let [didx (php/max 0
-                                      (php/min 23
-                                               (php/+ (php/intval (php/* (php/pow (php/- 1.0 (php/min 1.0 (php// dist max-depth))) 0.6) 23))
-                                                      (if (php/=== (buf-get sides col) 0) 3 0))))]
-                    (buf-set tex-u     col (php/min 63 (php/intval (php/* (buf-get wallxs col) 64))))
-                    (buf-set tex-level col (php/min 23 (php/+ (php/max 8 (php/min 21 didx)) door-tex-boost)))
-                    (buf-set tex-sz    col wall-tex-size)
-                    (buf-set tex-px    col door-tex-px))))
-            :else
-            (let [;; Room-light bias (#418): shade offset for the cell this
-                  ;; column's ray hit. Plain ternary (not and/or) so it stays
-                  ;; inlined - no per-column closure. nil grid (light off) ->
-                  ;; +0, byte-identical.
-                  light-bias (if light-grid
-                               (php/aget light-grid (php/+ (php/* (buf-get hys col) gw) (buf-get hxs col)))
-                               0)
-                  idx-raw    (php/max 0
-                                      (php/min 23
-                                               (php/+ (php/intval (php/* (php/pow (php/- 1.0 (php/min 1.0 (php// dist max-depth))) 0.6) 23))
-                                                      (if (php/=== (buf-get sides col) 0) 3 0)
-                                                      light-bias)))
-                  ;; Haze pulls every wall cell toward index 0 (black) by
-                  ;; `haze-shift` steps. 0 = full visibility; values come
-                  ;; from frame->string based on player lives. A negative
-                  ;; shift (muzzle extralight #413) brightens, so clamp the
-                  ;; top at 23 too or idx runs past the shade table.
-                  idx        (php/max 0 (php/min 23 (php/- idx-raw haze-shift)))]
-              (let [plain     (buf-get stbl-l idx)
-                    shd-idx   (php/max 0 (php/- idx 3))
-                    shd-bg    (buf-get stbl-l shd-idx)
-                    edge-code (buf-get ctbl-l shd-idx)]
-                ;; Flat plain wall cells: no per-cell brick speckle. Walls
-                ;; read as clean shaded stone; depth comes from the gamma
-                ;; distance falloff + stronger EW side-shading instead.
-                (buf-set normal col plain)
-                (buf-set top-edge   col (php/. "\e[48;5;" edge-code ";38;5;" sky-edge-c "m▀"))
-                (buf-set bot-edge   col (php/. "\e[48;5;" flr-edge-c ";38;5;" edge-code "m▀"))
-                (buf-set top-shadow col shd-bg)
-                (buf-set bot-shadow col shd-bg)
-                ;; Plain walls get the theme texture (unless blood
-                ;; is washing this column - then the flat red `normal`
-                ;; reads cleaner than a tinted texture). `idx` doubles as
-                ;; the texture fog level so depth + EW side-shading match
-                ;; the flat path exactly.
-                (when (not blood?)
-                  ;; Secret walls carry a half-tile texture offset (#469):
-                  ;; the wall pattern runs out of alignment with the
-                  ;; walls beside them, which is Doom's own tell. Visible
-                  ;; when you look for it, invisible when you do not, and
-                  ;; it changes nothing about the cast or the collision -
-                  ;; a secret still reads as solid until it is opened.
-                  ;; Half of the LIVE mip size, not a constant 32: the mip
-                  ;; a column samples depends on its distance (#462), and a
-                  ;; fixed 32 would be a whole tile of shift on the 32-wide
-                  ;; mip and four on the 8-wide one.
-                  (buf-set tex-u     col (php/% (php/+ (php/min (php/- tsz 1)
-                                                                (php/intval (php/* (buf-get wallxs col) tsz)))
-                                                       (if (php/=== c-secret h) (php/intdiv tsz 2) 0))
-                                                tsz))
-                  (buf-set tex-level col idx)
-                  (buf-set tex-sz    col tsz)
-                  (buf-set tex-px    col (get wall-mips tsz))))))
-          (recur (php/+ col 1)))))
-    {:tops tops :bots bots :normal normal
-     :top-edge top-edge :bot-edge bot-edge
-     :top-shadow top-shadow :bot-shadow bot-shadow
-     :tex-u tex-u :tex-level tex-level :tex-px tex-px :tex-sz tex-sz
-     :wall-h wall-h-buf}))
-
-;; =====================================================================
-;; § Pulse cadences + near-death haze
-;; =====================================================================
-
-;; Pickup pulse cadences (rad/s). Each interactive pickup throbs on a
-;; distinct frequency so co-spawned items read as separate beats instead
-;; of syncing into one flash. Tuned by feel; frame->string's pulse
-;; bindings below pair each cadence with the glyph it drives.
-(def pulse-freq-heart         6.0)
-(def pulse-freq-armor         5.0)
-(def pulse-freq-ammo          7.0)
-(def pulse-freq-berserk       9.0)
-(def pulse-freq-invuln        8.0)
-(def pulse-freq-soulsphere    6.0)
-(def pulse-freq-armor-shard   5.5)
-(def pulse-freq-backpack      4.0)
-(def pulse-freq-keycard       5.5)
-(def pulse-freq-weapon-pickup 3.0)
-
-(defn- haze-shift-for-lives
-  "Shade-table steps to pull walls toward black as the life pool drains,
-   so the world reads as 'consumed by darkness' near death. `lives` is a
-   half-heart pool (10 = full); the haze ramps over the last ~3 hearts.
-   0 = full visibility; higher = darker (clamped into the shade table by
-   compute-wall-shades). Sky / floor / doors are left untouched."
-  [lives]
-  (let [l (or lives 0)]
-    (cond
-      (php/<= l 0) 0
-      (php/<= l 2) 6
-      (php/<= l 4) 3
-      (php/<= l 6) 1
-      :else        0)))
-;; =====================================================================
-;; § Per-frame pipeline
-;; =====================================================================
-
-(def- gradient-cache (atom {:vh -1 :pr 0 :sub-vh -1 :pr-sub 0 :base -1}))
-
-;; Single-slot memo for the full-resolution weapon-sprite floor gradient
-;; (pixel-doubled mode only). Keyed on terminal height `vh` and the
-;; per-level theme base code (#417) - it carries no pitch shear, and both
-;; keys change only on resize / level load, so the lookup is a per-frame
-;; O(1) hit instead of a ~0.2ms rebuild every frame.
-(def- floor-full-cache (atom {:vh -1 :base -1 :grad nil}))
-
-(defn- build-wall-sub-bounds
-  "Per-column seam data for the sub-row wall mixers, all
-   column-constant so the cell loops read plain agets. Returns a
-   php-array `[tops-sub bots-sub mix sky-lim floor-from]`:
-     tops-sub/bots-sub  wall bounds in SUB-rows (`n` per scene cell:
-                        4 in pixel-doubled mode where a scene cell is
-                        two terminal rows tall, 2 at full detail -
-                        both are half a terminal row, the ▀ sub-pixel
-                        precision)
-     mix                1 when the column mixes at sub precision
-                        (textured + not a glyph-mode enemy column)
-     sky-lim            first scene row that is NOT pure sky
-     floor-from         first scene row that is pure floor
-   Arrays are created here so the writes happen in this fn's own scope
-   (see the closure-copy note in docs/performance.md). `pd` is the scene
-   projection numerator (proj-dist at full detail, half of it in
-   pixel-doubled mode); falls back to the scene-row tops/bots for
-   non-mixing columns. NOTE: the fallbacks copy tops/bots BEFORE the
-   enemy zone pass mutates them, so consumers must only trust sky-lim /
-   floor-from on mix columns (mix columns are never glyph-enemy
-   columns, whose tops/bots the zone pass rewrites). `pr` (scene rows,
-   default 0) shears the sub-row band by `pr*n` for look up/down so the
-   seam tracks the cell-res tops; pr=0 keeps the bounds identical."
-  [dists tex-levels emask tops bots ^bool sprites-on ^bool tex-on? ^int svw ^int svh ^float pd ^int n & [pr-arg]]
-  (let [pitch-offset   (or pr-arg 0)
-        ts             (php/array)
-        bs             (php/array)
-        mx             (php/array)
-        sl             (php/array)
-        ff             (php/array)
-        nf             (php/* 1.0 n)
-        cap            (php/* n svh)
-        ;; Look up/down: shear the sub-row wall band by `pr` SCENE rows =
-        ;; `pr*n` sub-rows (n per scene cell), matching the cell-res tops
-        ;; from compute-wall-shades so the half-row seam tracks the band.
-        pitch-offset-n (php/* pitch-offset n)]
-    (loop [c 0]
-      (when (php/< c svw)
-        (let [dist (buf-get dists c)
-              whs  (php/min cap (php/intval (wall-px (php/* nf pd) dist)))
-              t    (php/+ (php/intdiv (php/- cap whs) 2) pitch-offset-n)
-              b    (php/+ t whs)
-              ;; Plain nested `if` (ternary) instead of `and`/`or`: those
-              ;; macro forms compile to a per-column IIFE closure capturing
-              ;; the whole frame scope (svw calls/frame); the ternary inlines
-              ;; with no capture. Same boolean, runs in the wall-bounds loop.
-              mix? (if tex-on?
-                     (if (php/>= (buf-get tex-levels c) 0)
-                       (if sprites-on true (php/=== nil (buf-get emask c)))
-                       false)
-                     false)]
-          (php/aset ts c t)
-          (php/aset bs c b)
-          (php/aset mx c (if mix? 1 0))
-          (php/aset sl c (if mix? (php/intdiv t n) (buf-get tops c)))
-          (php/aset ff c (if mix?
-                           (php/+ (php/intdiv (php/max t (php/- b 1)) n) 1)
-                           (buf-get bots c))))
-        (recur (php/+ c 1))))
-    (php/array ts bs mx sl ff)))
-
-(defn- compact-cast-2
-  "Compact a full-width cast done at scale 2 (one ray per two output
-   columns, replicated) into scene-width arrays for the pixel-doubled
-   renderer: every second column carries the sample, and the offset
-   tables were built for the FULL width — so the half-res scene keeps
-   the full-size FOV instead of zooming like a half-size terminal."
-  [cast ^int svw]
-  (let [{:keys [dists hits sides wallxs floordxs floordys hxs hys]} cast
-        d                                                           (php/array)
-        h                                                           (php/array)
-        s                                                           (php/array)
-        w                                                           (php/array)
-        fx                                                          (php/array)
-        fy                                                          (php/array)
-        ;; #418: carry the hit-cell coords through the px2 compaction too,
-        ;; else room lighting throws on `php/aget nil` in pixel-doubled mode.
-        hx                                                          (php/array)
-        hy                                                          (php/array)]
+(defn- every-other [a]
+  (let [out (php/array)]
     (loop [i 0]
-      (when (php/< i svw)
-        (let [j (php/* 2 i)]
-          (php/aset d i (php/aget dists j))
-          (php/aset h i (php/aget hits j))
-          (php/aset s i (php/aget sides j))
-          (php/aset w i (php/aget wallxs j))
-          (php/aset fx i (php/aget floordxs j))
-          (php/aset fy i (php/aget floordys j))
-          (php/aset hx i (php/aget hxs j))
-          (php/aset hy i (php/aget hys j)))
-        (recur (php/+ i 1))))
-    {:dists d :hits h :sides s :wallxs w :floordxs fx :floordys fy :hxs hx :hys hy}))
+      (when (php/< i (php/count a))
+        (php/apush out (php/aget a i))
+        (recur (php/+ i 2))))
+    out))
 
-(defn- frame-gradients
-  "Memoized sky/floor gradient bundle for viewport height `vh` and look
-   up/down shear `pr` (scene rows, default 0). `sub-vh-arg`/`pr-sub-arg`
-   (default to `vh`/`pr`) additionally key the SUB-row tables:
-   `sub-vh` differs from `vh` only in pixel-doubled mode (2×svh
-   instead of svh) and `pr-sub` only when px2? doubles the shear too, so
-   a full-detail frame's cache key collapses back to plain (vh, pr).
-   `base-arg` (default 239) is the per-level theme's floor gradient base
-   code (#417); it only changes on level load, so keying the bundle on it
-   rebakes the floor gradient once per level, never per frame.
-   Returns a map of the 6 cell-res gradient arrays (normal + blood,
-   shade + code twins) PLUS the sub-row sky codes and the four floor-cast
-   tables (`floor-dperp` / `floor-level` / `floor-dperp-sub` /
-   `floor-level-sub`) — all of them pure functions of these same four
-   keys and the console profile (palettes + `floor-cast-k(-sub)` are compile-time constants), so
-   folding them into the one memo slot costs nothing extra and saves a
-   full rebuild of all ten arrays on every frame that doesn't resize,
-   pitch, or toggle pixel-doubling. Blood variants are always built
-   here; the caller still gates their USE on the live `bloody?` flag.
-   pr=0 / sub-vh=vh / pr-sub=pr reproduces the pre-memo bundle
-   byte-for-byte."
-  [^int vh & [pr-arg sub-vh-arg pr-sub-arg base-arg console-arg]]
-  (let [pitch-offset (or pr-arg 0)
-        sub-vh       (or sub-vh-arg vh)
-        pr-sub       (or pr-sub-arg pitch-offset)
-        base         (or base-arg 239)
-        console?     (boolean console-arg)
-        c            @gradient-cache]
-    (if (and (php/=== vh (:vh c)) (php/=== pitch-offset (:pr c))
-             (php/=== sub-vh (:sub-vh c)) (php/=== pr-sub (:pr-sub c))
-             (php/=== base (:base c)) (php/=== console? (:linux-console? c)))
-      c
-      (let [fd     (build-floor-dperp vh floor-cast-k pitch-offset)
-            fds    (build-floor-dperp-sub sub-vh floor-cast-k-sub pr-sub)
-            bundle {:vh              vh
-                    :pr              pitch-offset
-                    :sub-vh          sub-vh
-                    :pr-sub          pr-sub
-                    :base            base
-                    :linux-console?  console?
-                    :sky             (if console? (php/array_fill 0 vh "\e[40m ")
-                                         (build-horizon-gradient vh shade-table pitch-offset))
-                    :sky-hb          (if console? (php/array_fill 0 vh "\e[40m ")
-                                         (build-sky-halfblock vh shade-code-table pitch-offset))
-                    :floor           (if console? (php/array_fill 0 vh "\e[42m ")
-                                         (build-themed-gradient vh base true pitch-offset))
-                    :sky-code        (if console? (php/array_fill 0 vh 0)
-                                         (build-horizon-gradient vh shade-code-table pitch-offset))
-                    :floor-code      (if console? (php/array_fill 0 vh 2)
-                                         (build-themed-gradient-codes vh base true pitch-offset))
-                    :blood-sky       (if console? (php/array_fill 0 vh "\e[41m ")
-                                         (build-horizon-gradient vh shade-table-blood pitch-offset))
-                    :blood-sky-code  (if console? (php/array_fill 0 vh 1)
-                                         (build-horizon-gradient vh shade-code-table-blood pitch-offset))
-                    :sky-sub-codes   (if console? (php/array_fill 0 (php/* 2 sub-vh) 0)
-                                         (build-sky-codes-sub sub-vh shade-code-table pr-sub))
-                    :floor-dperp     fd
-                    :floor-level     (build-floor-level fd vh)
-                    :floor-dperp-sub fds
-                    :floor-level-sub (build-floor-level-sub fds sub-vh)}]
-        (reset! gradient-cache bundle)
-        bundle))))
+(defn- paint-scene
+  "Paint and encode the 3D view. Returns
+     :ansi     the scene rows, as a string
+     :layer    text-art cells to print over them (glyph-art)
+     :dists    wall depth per terminal column
+     :nearest  nearest enemy depth per terminal column
+     :backing  0-based terminal row and column -> background SGR there"
+  [world stats projs opts vw vh panel]
+  (let [{:keys [console? per-cell coarse? textured?]} opts
+        player                                        (:player world)
+        pitch                                         (or (:pitch player) 0.0)
+        phase                                         (or (:bob-phase world) 0.0)
+        bob                                           (or (:view-bob stats) 0.0)
+        view                                          (new-view vw vh per-cell
+                                                                (php/+ (pitch-rows pitch (php/* 2 vh)) (bob-rows phase bob (php/* 2 vh))))
+        colours                                       (ink (:truecolor? opts))
+        cast                                          (timed-cast world vw per-cell (:debug? stats))
+        unlocked                                      (and (= :boss (:door-lock world)) (contains? (or (:held-keys world) #{}) :boss))
+        look                                          (merge (wall-surfaces (:theme world) unlocked textured? console?)
+                                                             {:flat?      (and (not textured?) (not console?))
+                                                              :filter?    (:filter? opts)
+                                                              :coarse?    coarse?
+                                                              :snap?      (:snap? opts)
+                                                              :haze       (php/- (haze-for-lives (or (:lives stats) 0))
+                                                                                 (fire-extralight (or (:fire-anim stats) 0.0)
+                                                                                                  (or (:fire-anim-duration stats) fire-anim-seconds)))
+                                                              :light-grid (when (:light stats) (:light-grid world))
+                                                              :grid-w     (:width world)})
+        bloody?                                       (php/> (or (:iframes stats) 0.0) 0.0)
+        weapon                                        (when-not (:hide-weapon? world) (weapon-sprite stats vw))
+        canvas                                        (backdrop view (:theme world) console? colours)
+        tops                                          (php/array)
+        floors                                        (php/array)
+        layer                                         (php/array)
+        parts                                         (php/array)]
+    (paint-walls! canvas tops floors view cast look colours)
+    (when (:floor-textured? opts)
+      (paint-floor! canvas floors view player coarse? (:filter? opts) colours))
+    (when textured?
+      (paint-seams! canvas tops floors view))
+    (when console?
+      (mark-console-secrets! layer cast tops vw))
+    (let [walls   (:dists cast)
+          dists   (if (php/=== per-cell 2) (every-other walls) walls)
+          nearest (nearest-enemies projs dists vw)]
+      (if (sprites-enabled?)
+        (paint-billboards! canvas view walls projs world (:fx stats) colours)
+        (paint-text-art! layer view dists nearest projs world stats))
+      (when bloody?
+        (wash-blood! canvas view (build-blood-cols vw bloody? (:hurt-side stats)) colours))
+      (when weapon
+        (paint-weapon! canvas view weapon stats colours))
+      (encode-canvas! parts canvas vw vh per-cell colours (:left panel) (:top panel) (:bottom panel))
+      {:ansi    (php/implode "" parts)
+       :layer   layer
+       :dists   dists
+       :nearest nearest
+       :backing (fn [^int row ^int col]
+                  (php/aget (:bg colours)
+                            (php/aget canvas (php/* per-cell (php/+ (php/* (php/+ (php/* 2 row) 1) vw) col)))))})))
 
-(defn- floor-gradient-full-for
-  "Memoized full-resolution (terminal-height `vh`, no pitch shear) floor
-   gradient for the weapon-sprite painter. In pixel-doubled mode the scene
-   gradient is half-res, so the viewmodel needs its own vh-keyed gradient;
-   `vh` changes only on resize, so the single-slot cache turns a per-frame
-   rebuild into an O(1) hit. Output is byte-identical to the inline build."
-  [^int vh & [base-arg console-arg]]
-  (let [base     (or base-arg 239)
-        console? (boolean console-arg)
-        c        @floor-full-cache]
-    (if (and (php/=== vh (:vh c)) (php/=== base (:base c)) (php/=== console? (:linux-console? c)))
-      (:grad c)
-      (let [g (if console? (php/array_fill 0 vh "\e[42m ") (build-themed-gradient vh base true))]
-        (reset! floor-full-cache {:vh vh :base base :linux-console? console? :grad g})
-        g))))
+;; =====================================================================
+;; § Overlays
+;; =====================================================================
 
-(defn- emit-scene-px2
-  "Pixel-doubled scene emitter (issue #350, Part B of #350's extraction
-   from frame->string). Walks the half-res scene; each internal cell
-   emits two output columns on TWO output rows. The sky / floor /
-   wall-texture branches resolve their two vertical sub-samples into
-   the row PAIR (upper row = top sub-sample, lower = bottom) instead
-   of packing them into one ▀ cell, so vertical detail matches the
-   half-block look at 2x the pixel size. Sprite cells spread their
-   2x2 texel quad over the real 2x2 block (full sprite detail).
-   Composite glyph cells (doors, edges, pickups) repeat verbatim.
-   Solid BG cells run-length-coalesce like the px1 loop (cell + N
-   spaces); composite cells push literally so glyphs survive the
-   doubling. Upper row streams straight into `parts`; the lower row
-   accumulates in `rowb` and is appended after the upper row's newline.
+(defn- blit-minimap
+  [parts mrows ^int visible map-col map-row map-mw]
+  (let [content (php/array_slice mrows 0 visible)
+        panel   (minimap-frame content map-mw "MAP")]
+    (dotimes [j (php/count panel)]
+      (php/apush parts (php/. "\e[" (php/+ (php/- map-row 1) j) ";" (php/- map-col 1) "H" (php/aget panel j)))))
+  parts)
 
-   PERF-CRITICAL SHAPE: same statement-position register discipline as
-   emit-scene-px1 - a cond/and/let in a per-cell binding VALUE compiles
-   to a closure copying the whole in-scope local set (~10us/cell). The
-   cell's pack resolves through a local pack-reg, composite base cells
-   through a local cell-reg; every remaining binding value is a pure
-   expression. Buf-pushes stay in statement position (a push inside a
-   binding value would land on an IIFE's array COPY and be silently
-   lost). See docs/performance.md.
+(defn- paint-menus
+  ;; Pausing shows the menu or its settings page; the help panel can sit on top.
+  [parts stats vw vh]
+  (when (and (:paused stats) (not (:help? stats)))
+    (php/apush parts
+               (if (= :settings (:pause-screen stats))
+                 (settings-menu-string vw vh (:settings stats) (:settings-cursor stats)
+                                       "↑↓ws move  ←→ad change  enter/space back")
+                 (pause-menu-string vw vh (:pause-cursor stats) (:pause-confirm stats)))))
+  (when (:help? stats)
+    (php/apush parts (help-menu-string vw vh stats)))
+  parts)
 
-   `parts` and `center-cap` are php-arrays: PHP arrays pass by value
-   across fn boundaries, so this fn returns `[parts center-cap]` and
-   the caller MUST rebind both from the result (see the closure
-   array-copy note in docs/performance.md)."
-  ;; Param groups (order MUST match the call site in frame->string).
-  ;; Phel has no named args; a swapped adjacent same-type param compiles
-  ;; clean, so keep insertions inside their group.
-  [parts center-cap                                       ; output bufs (returned, php-array by value)
-   vw vh svw svh                                          ; viewport + scene dims
-   sky-gradient sky-sub-codes floor-gradient blood-sky-gradient blood-cols linux-console?  ; gradients
-   floordxs floordys pfx pfy floor-dperp-sub floor-level-sub floor-dperp floor-level  ; floor-cast
-   tops bots shades-normal shades-top-edge shades-bot-edge shades-top-shadow shades-bot-shadow  ; wall spans + shades
-   shades-tex-u shades-tex-level shades-tex-px shades-tex-sz                 ; wall texture
-   mids lowers emask eheads ebodys elegss                                  ; enemy glyph rows
-   e-stop e-sbot e-sx e-sxr e-spx e-sw e-sh e-fade                         ; sprite window
-   sprites-on bp-trc                                                       ; sprite/blood flags
-   wsub-top wsub-bot wsub-mix wsub-skylim wsub-floorfrom                   ; wall sub-sample
-   floor-flat? texmip? tex-fade-table bg-cell-cache                        ; fog + bg cache
-   ;; seam group: consumed only via the non-hygienic `seam-shade!` macro
-   ;; (frame_math.phel) which captures these by name - not "unused".
-   floor-code-at seam-darken-16 seam-darken-8 seam-darken-5                ; seam shading (via seam-shade!)
-   hits cap-sr cap-scl cap-bot? cap-right?                                 ; centre-cell capture
-   mini-scol0 mini-srow-lo mini-srow-hi]                                   ; minimap window
-  (let [cell-reg (php/array)
-        pack-reg (php/array)]
-    (dotimes [r2 svh]
-      (let [row-bot?       (php/< (php/+ (php/* 2 r2) 1) vh)
-            rowb           (buf-mk)
-                ;; Row-constant hoists: sub-row indices, floor-cast row
-                ;; terms, gradient rows, the packed sky sample (column-
-                ;; independent!) and the minimap column limit.
-            s4             (php/* 4 r2)
-            s4b            (php/+ s4 1)
-            s4c            (php/+ s4 2)
-            s4d            (php/+ s4 3)
-            sky-pack-row   (if linux-console? -1
-                               (php/+ (php/* (php/+ (php/* (php/+ (php/* (php/aget sky-sub-codes s4) 256)
-                                                                  (php/aget sky-sub-codes s4b))
-                                                           256)
-                                                    (php/aget sky-sub-codes s4c))
-                                             256)
-                                      (php/aget sky-sub-codes s4d)))
-            dp0            (php/aget floor-dperp-sub s4)
-            dp1            (php/aget floor-dperp-sub s4b)
-            dp2            (php/aget floor-dperp-sub s4c)
-            dp3            (php/aget floor-dperp-sub s4d)
-            ffade0         (php/aget tex-fade-table (php/aget floor-level-sub s4))
-            ffade1         (php/aget tex-fade-table (php/aget floor-level-sub s4b))
-            ffade2         (php/aget tex-fade-table (php/aget floor-level-sub s4c))
-            ffade3         (php/aget tex-fade-table (php/aget floor-level-sub s4d))
-            ;; Floor texture level per SUB-ROW (#462): distance is
-            ;; row-constant, so the level and its array are resolved once
-            ;; per row here rather than per cell. Filter off -> 64 and
-            ;; every index below is the literal math it always was.
-            fsz0           (floor-mip-size texmip? dp0)
-            fsz1           (floor-mip-size texmip? dp1)
-            fsz2           (floor-mip-size texmip? dp2)
-            fsz3           (floor-mip-size texmip? dp3)
-            fpx0           (get floor-tex-mips fsz0)
-            fpx1           (get floor-tex-mips fsz1)
-            fpx2           (get floor-tex-mips fsz2)
-            fpx3           (get floor-tex-mips fsz3)
-            sky-r2         (buf-get sky-gradient r2)
-            blood-sky-r2   (if blood-sky-gradient (buf-get blood-sky-gradient r2) nil)
-            flr-r2         (buf-get floor-gradient r2)
-            mini-slim      (if (and (php/>= r2 mini-srow-lo) (php/<= r2 mini-srow-hi)) mini-scol0 svw)
-            cap-this-srow? (php/=== r2 cap-sr)
-            rowbase2       (php/* r2 svw)]
-        (loop [col 0 pa nil ra 0 pb nil rb 0]
-          (if (php/>= col svw)
-            (do (when (php/> ra 0)
-                  (buf-push parts pa)
-                  (buf-push parts (php/str_repeat (if (php/str_ends_with pa "▀") "▀" " ")
-                                                  (php/- ra 1))))
-                (when (php/> rb 0)
-                  (buf-push rowb pb)
-                  (buf-push rowb (php/str_repeat (if (php/str_ends_with pb "▀") "▀" " ")
-                                                 (php/- rb 1)))))
-            (let [mini?      (php/>= col mini-slim)
-                  in-blood?  (if blood-sky-gradient
-                               (php/> (buf-get blood-cols col) 0.4)
-                               false)
-                  tops-c     (buf-get tops col)
-                  bots-c     (buf-get bots col)
-                      ;; Plain wall hit (1) / no hit: shade cells are solid
-                      ;; BG paints; doors (2-4, 9) + boss (5) carry glyphs.
-                  plain?     (php/< (buf-get hits col) 2)
-                      ;; Sub-row seam mixing (per-column data precomputed
-                      ;; in build-wall-sub-bounds): textured, non-glyph-
-                      ;; enemy columns place the wall top/bottom at
-                      ;; half-row precision and mix sky / wall / floor
-                      ;; codes inside the boundary cells' packs, so
-                      ;; receding wall silhouettes step smoothly instead
-                      ;; of in whole 2-row scene cells.
-                  mixw?      (php/=== 1 (php/aget wsub-mix col))
-                  sky-lim    (php/aget wsub-skylim col)
-                  floor-from (php/aget wsub-floorfrom col)]
-                  ;; Cell pack -> pack-reg[0], resolved by ONE statement
-                  ;; cond: the split kinds (sky / floor texture / wall
-                  ;; texture) sample all four vertical sub-texels and
-                  ;; pack them base-256 (the same key shape as the
-                  ;; halfblock cache). Negative values mark the
-                  ;; composite kinds resolved below:
-                  ;;   -1 minimap placeholder  -3 sky flat (blood)
-                  ;;   -4 floor flat            -5 enemy glyph zone
-                  ;;   -6 top edge              -7 top shadow
-                  ;;   -8 bot edge              -9 bot shadow
-                  ;;   -10 wall flat
-              (cond
-                mini?
-                (php/aset pack-reg 0 -1)
-                (php/< r2 sky-lim)
-                (if in-blood?
-                  (php/aset pack-reg 0 -3)
-                  (php/aset pack-reg 0 sky-pack-row))
-                (php/>= r2 floor-from)
-                (cond
-                  in-blood?
-                  (php/aset pack-reg 0 -4)
-                  floor-flat?
-                  (php/aset pack-reg 0 -4)
-                  :else
-                  (let [fdx (buf-get floordxs col)
-                        fdy (buf-get floordys col)
-                        fx0 (php/+ pfx (php/* dp0 fdx))
-                        fy0 (php/+ pfy (php/* dp0 fdy))
-                        fx1 (php/+ pfx (php/* dp1 fdx))
-                        fy1 (php/+ pfy (php/* dp1 fdy))
-                        fx2 (php/+ pfx (php/* dp2 fdx))
-                        fy2 (php/+ pfy (php/* dp2 fdy))
-                        fx3 (php/+ pfx (php/* dp3 fdx))
-                        fy3 (php/+ pfy (php/* dp3 fdy))
-                        tc0 (php/aget fpx0
-                                      (php/+ (php/* (php/intval (php/* (php/- fy0 (php/floor fy0)) fsz0)) fsz0)
-                                             (php/intval (php/* (php/- fx0 (php/floor fx0)) fsz0))))
-                        tc1 (php/aget fpx1
-                                      (php/+ (php/* (php/intval (php/* (php/- fy1 (php/floor fy1)) fsz1)) fsz1)
-                                             (php/intval (php/* (php/- fx1 (php/floor fx1)) fsz1))))
-                        tc2 (php/aget fpx2
-                                      (php/+ (php/* (php/intval (php/* (php/- fy2 (php/floor fy2)) fsz2)) fsz2)
-                                             (php/intval (php/* (php/- fx2 (php/floor fx2)) fsz2))))
-                        tc3 (php/aget fpx3
-                                      (php/+ (php/* (php/intval (php/* (php/- fy3 (php/floor fy3)) fsz3)) fsz3)
-                                             (php/intval (php/* (php/- fx3 (php/floor fx3)) fsz3))))]
-                    (php/aset pack-reg 0
-                              (php/+ (php/* (php/+ (php/* (php/+ (php/* (php/aget ffade0 tc0) 256)
-                                                                 (php/aget ffade1 tc1))
-                                                          256)
-                                                   (php/aget ffade2 tc2))
-                                            256)
-                                     (php/aget ffade3 tc3)))))
-                (if sprites-on false (buf-get emask col))
-                (php/aset pack-reg 0 -5)
-                (if mixw? false (php/=== r2 tops-c))
-                (php/aset pack-reg 0 -6)
-                (if mixw? false (php/=== r2 (php/+ tops-c 1)))
-                (php/aset pack-reg 0 -7)
-                (if mixw? false (php/=== r2 (php/- bots-c 1)))
-                (php/aset pack-reg 0 -8)
-                (if mixw? false (php/=== r2 (php/- bots-c 2)))
-                (php/aset pack-reg 0 -9)
-                    ;; Wall body / seam cell at sub-row precision.
-                    ;; Interior cells (fully inside the wall) take
-                    ;; the straight 4-sample path; only the one or
-                    ;; two boundary cells per column pay the
-                    ;; per-sub-row sky / wall / floor resolution
-                    ;; (m0..m3 via pack-reg slots 1-4).
-                mixw?
-                (let [ts-sub (php/aget wsub-top col)
-                      bs-sub (php/aget wsub-bot col)
-                      whs    (php/max 1 (php/- bs-sub ts-sub))
-                      u      (buf-get shades-tex-u col)
-                      tpx    (buf-get shades-tex-px col)
-                      tsz    (buf-get shades-tex-sz col)
-                      tszm1  (php/- tsz 1)
-                      fade   (php/aget tex-fade-table (buf-get shades-tex-level col))
-                      rel    (php/- s4 ts-sub)]
-                  (if (if (php/> rel 0) (php/< (php/+ s4 3) (php/- bs-sub 2)) false)
-                    (php/aset pack-reg 0
-                              (php/+ (php/* (php/+ (php/* (php/+ (php/* (php/aget fade (php/aget tpx (php/+ (php/* (php/min tszm1 (php/intdiv (php/* rel tsz) whs)) tsz) u))) 256)
-                                                                 (php/aget fade (php/aget tpx (php/+ (php/* (php/min tszm1 (php/intdiv (php/* (php/+ rel 1) tsz) whs)) tsz) u))))
-                                                          256)
-                                                   (php/aget fade (php/aget tpx (php/+ (php/* (php/min tszm1 (php/intdiv (php/* (php/+ rel 2) tsz) whs)) tsz) u))))
-                                            256)
-                                     (php/aget fade (php/aget tpx (php/+ (php/* (php/min tszm1 (php/intdiv (php/* (php/+ rel 3) tsz) whs)) tsz) u)))))
-                        ;; Seam accents: graduated dark border tracing
-                        ;; the exact wall/floor + wall/sky diagonals -
-                        ;; near-black wall base sub-row, dark sub-row
-                        ;; above it, dark first floor sub-row, and a
-                        ;; lighter lip at the sky seam. The four sub-row
-                        ;; codes resolve into pack-reg slots 1-4 first.
-                    (do
-                      (seam-shade! 1 s4 rel)
-                      (seam-shade! 2 s4b (php/+ rel 1))
-                      (seam-shade! 3 s4c (php/+ rel 2))
-                      (seam-shade! 4 s4d (php/+ rel 3))
-                      (php/aset pack-reg 0
-                                (php/+ (php/* (php/+ (php/* (php/+ (php/* (php/aget pack-reg 1) 256)
-                                                                   (php/aget pack-reg 2))
-                                                            256)
-                                                     (php/aget pack-reg 3))
-                                              256)
-                                       (php/aget pack-reg 4))))))
-                :else
-                (php/aset pack-reg 0 -10))
-                  ;; Composite kinds resolve their single base cell into
-                  ;; cell-reg[0]; split kinds build their pair from the
-                  ;; unpacked codes in the pure bindings below.
-              (let [pack   (php/aget pack-reg 0)
-                    split? (php/>= pack 0)]
-                (when (php/< pack 0)
-                  (cond
-                    (php/=== pack -1) (php/aset cell-reg 0 sky-r2)
-                    (php/=== pack -3) (php/aset cell-reg 0 blood-sky-r2)
-                        ;; Intentional alias: the blood floor reuses the
-                        ;; blood sky row — one uniform red wash.
-                    (php/=== pack -4) (php/aset cell-reg 0 (if in-blood? blood-sky-r2 flr-r2))
-                    (php/=== pack -5) (cond
-                                        (php/< r2 (buf-get mids col))
-                                        (php/aset cell-reg 0 (buf-get eheads col))
-                                        (php/< r2 (buf-get lowers col))
-                                        (php/aset cell-reg 0 (buf-get ebodys col))
-                                        :else
-                                        (php/aset cell-reg 0 (buf-get elegss col)))
-                    (php/=== pack -6) (php/aset cell-reg 0 (buf-get shades-top-edge col))
-                    (php/=== pack -7) (php/aset cell-reg 0 (buf-get shades-top-shadow col))
-                    (php/=== pack -8) (php/aset cell-reg 0 (buf-get shades-bot-edge col))
-                    (php/=== pack -9) (php/aset cell-reg 0 (buf-get shades-bot-shadow col))
-                    :else             (php/aset cell-reg 0 (buf-get shades-normal col))))
-                (let [;; Unpack the 4 vertical sub-samples and compose
-                          ;; the row pair as half-block cells: full vertical
-                          ;; colour fidelity (2 sub-pixels per output row,
-                          ;; same as the full-detail ▀ path), only
-                          ;; horizontal is doubled.
-                      sp3      (php/% pack 256)
-                      spq1     (php/intdiv pack 256)
-                      sp2      (php/% spq1 256)
-                      spq2     (php/intdiv spq1 256)
-                      sp1      (php/% spq2 256)
-                      sp0      (php/intdiv spq2 256)
-                      base-a   (if split? (halfblock sp0 sp1) (php/aget cell-reg 0))
-                      base-b   (if split? (halfblock sp2 sp3) (php/aget cell-reg 0))
-                          ;; Solid = safe to run-length-coalesce with space
-                          ;; continuation (pure BG paint, no glyph). Shadows +
-                          ;; flat wall shades are solid only on plain wall hits
-                          ;; (door columns carry the ▌ glyph cell there).
-                      base-sl? (if split?
-                                 true
-                                 (if (php/=== pack -1)
-                                   true
-                                   (if (php/=== pack -3)
-                                     true
-                                     (if (php/=== pack -4)
-                                       true
-                                       (if (php/=== pack -7)
-                                         plain?
-                                         (if (php/=== pack -9)
-                                           plain?
-                                           (if (php/=== pack -10) plain? false)))))))
-                          ;; Overlay merge: tracer/pickup buffer wins the whole
-                          ;; block; a sprite quad overrides per quadrant with
-                          ;; transparent texels keeping the base pair.
-                      bp-cell  (if mini? nil (buf-get bp-trc (php/+ rowbase2 col)))
-                      quad     (if mini?
-                                 nil
-                                 (if bp-cell
-                                   nil
-                                   (if sprites-on
-                                     (if (buf-get emask col)
-                                       (if (php/>= r2 (buf-get e-stop col))
-                                         (if (php/< r2 (buf-get e-sbot col))
-                                           (enemy-sprite-quad
-                                            (buf-get e-spx col) (buf-get e-sw col) (buf-get e-sh col)
-                                            (buf-get e-sx col) (buf-get e-sxr col)
-                                            (buf-get e-stop col) (buf-get e-sbot col) r2
-                                            (buf-get e-fade col))
-                                           nil)
-                                         nil)
-                                       nil)
-                                     nil)))
-                      qa1      (if quad (php/aget quad 0) nil)
-                      qa2      (if quad (php/aget quad 1) nil)
-                      qb1      (if quad (php/aget quad 2) nil)
-                      qb2      (if quad (php/aget quad 3) nil)
-                      a1       (if bp-cell
-                                 bp-cell
-                                 (if quad
-                                   (if (php/=== qa1 -1) base-a (php/aget bg-cell-cache qa1))
-                                   base-a))
-                      a2       (if bp-cell
-                                 bp-cell
-                                 (if quad
-                                   (if (php/=== qa2 -1) base-a (php/aget bg-cell-cache qa2))
-                                   base-a))
-                      b1       (if bp-cell
-                                 bp-cell
-                                 (if quad
-                                   (if (php/=== qb1 -1) base-b (php/aget bg-cell-cache qb1))
-                                   base-b))
-                      b2       (if bp-cell
-                                 bp-cell
-                                 (if quad
-                                   (if (php/=== qb2 -1) base-b (php/aget bg-cell-cache qb2))
-                                   base-b))
-                      sa?      (if bp-cell
-                                 false
-                                 (if quad
-                                   (if (php/=== qa1 -1)
-                                     (if (php/=== qa2 -1) base-sl? false)
-                                     (if (php/!== qa2 -1) true false))
-                                   base-sl?))
-                      sb?      (if bp-cell
-                                 false
-                                 (if quad
-                                   (if (php/=== qb1 -1)
-                                     (if (php/=== qb2 -1) base-sl? false)
-                                     (if (php/!== qb2 -1) true false))
-                                   base-sl?))
-                      dbl?     (php/< (php/+ (php/* 2 col) 1) vw)
-                      n-out    (if dbl? 2 1)
-                      match-a? (if sa? (if (php/=== a1 a2) (php/=== a1 pa) false) false)
-                      run-a?   (if sa? (php/=== a1 a2) false)
-                      match-b? (if row-bot?
-                                 (if sb? (if (php/=== b1 b2) (php/=== b1 pb) false) false)
-                                 false)
-                      run-b?   (if row-bot? (if sb? (php/=== b1 b2) false) false)]
-                      ;; Stash the real rendered quadrant under the
-                      ;; crosshair (same contract as the px1 capture).
-                  (when cap-this-srow?
-                    (when (php/=== col cap-scl)
-                      (php/aset center-cap 0
-                                (if cap-bot?
-                                  (if cap-right? b2 b1)
-                                  (if cap-right? a2 a1)))))
-                      ;; RLE step (pushes in statement position; the
-                      ;; not-match guards nest as statement ifs so no
-                      ;; and-form lands in expression position).
-                  (if match-a?
-                    nil
-                    (do
-                      (when (php/> ra 0)
-                        (buf-push parts pa)
-                        (buf-push parts (php/str_repeat (if (php/str_ends_with pa "▀") "▀" " ")
-                                                        (php/- ra 1))))
-                      (if run-a?
-                        nil
-                        (do
-                          (buf-push parts a1)
-                          (when dbl? (buf-push parts a2))))))
-                  (when row-bot?
-                    (if match-b?
-                      nil
-                      (do
-                        (when (php/> rb 0)
-                          (buf-push rowb pb)
-                          (buf-push rowb (php/str_repeat (if (php/str_ends_with pb "▀") "▀" " ")
-                                                         (php/- rb 1))))
-                        (if run-b?
-                          nil
-                          (do
-                            (buf-push rowb b1)
-                            (when dbl? (buf-push rowb b2)))))))
-                  (recur (php/+ col 1)
-                         (if match-a? pa (if run-a? a1 nil))
-                         (if match-a? (php/+ ra n-out) (if run-a? n-out 0))
-                         (if match-b? pb (if run-b? b1 nil))
-                         (if match-b? (php/+ rb n-out) (if run-b? n-out 0))))))))
-        (buf-push parts "\e[0m\n")
-        (when row-bot?
-          (buf-push parts (php/implode "" rowb))
-          (buf-push parts "\e[0m\n"))))
-    [parts center-cap]))
+(defn- paint-text-weapon [parts world stats scene vw vh]
+  (if (or (:hide-weapon? world) (weapon-sprite stats vw))
+    parts
+    (paint-text-gun parts stats vw vh (fn [row] ((:backing scene) row (php/intdiv vw 2))))))
 
-(defn- emit-scene-px1
-  "Full-detail (px1) row loop emitter (issue #350, Part B of #350's
-   extraction from frame->string).
-
-   PERF-CRITICAL SHAPE: inside the per-cell loop every binding value
-   is a PURE expression and the cell resolves through conds in
-   STATEMENT position writing into a local `cell-reg` (read back with
-   one aget for the RLE step). A statement-form (cond / and / let) in
-   a binding VALUE compiles to a per-cell PHP closure copying the
-   whole in-scope local set - that closure overhead WAS ~85% of the
-   render cost. Keep any new per-cell logic in statement position.
-   See docs/performance.md.
-
-   Wall band cells (between a column's sky limit and floor start) are
-   resolved first in a column pass into `wall-cells`; the row loop only
-   resolves sky and floor itself.
-
-   `parts` and `center-cap` are php-arrays: PHP arrays pass by value
-   across fn boundaries, so this fn returns `[parts center-cap]` and
-   the caller MUST rebind both from the result (see the closure
-   array-copy note in docs/performance.md)."
-  ;; Param groups (order MUST match the call site in frame->string).
-  ;; Phel has no named args; a swapped adjacent same-type param compiles
-  ;; clean, so keep insertions inside their group.
-  [parts center-cap                                       ; output bufs (returned, php-array by value)
-   vw vh                                                  ; viewport dims
-   sky-gradient sky-sub-codes floor-gradient blood-sky-gradient blood-cols  ; gradients
-   floordxs floordys pfx pfy floor-dperp-sub floor-level-sub                ; floor-cast
-   tops bots shades-normal shades-top-edge shades-bot-edge shades-top-shadow shades-bot-shadow  ; wall spans + shades
-   shades-tex-u shades-tex-level shades-tex-px shades-tex-sz shades-wall-h   ; wall texture
-   mids lowers emask eheads ebodys elegss                                  ; enemy glyph rows
-   e-stop e-sbot e-sx e-sxr e-spx e-sw e-sh e-fade                         ; sprite window
-   sprites-on bp-trc                                                       ; sprite/blood flags
-   wsub-top wsub-bot wsub-mix wsub-skylim wsub-floorfrom                   ; wall sub-sample
-   floor-flat? texmip? tex-fade-table bg-cell-cache                        ; fog + bg cache
-   sky-hb tex-on? subpixel? quad? flat-walltex?                            ; px1 render-mode flags
-   floor-dperp floor-level                                                 ; floor-cast (whole-row)
-   mini-col0 mini-row-lo mini-row-hi                                       ; minimap window
-   cap-col cap-row                                                         ; centre-cell capture
-   ;; seam group: consumed only via the non-hygienic `seam-shade!` macro
-   ;; (frame_math.phel) which captures these by name - not "unused".
-   floor-code-at seam-darken-16 seam-darken-8 seam-darken-5 ftab hb]       ; seam shading (via seam-shade!) + fade tables
-  (let [cell-reg    (php/array)
-        pack-reg    (php/array)
-        ;; Frame-constant: the quad floor/edge branches read the
-        ;; right-neighbour bound (col < vw-1) once per row visited, so
-        ;; without this hoist the subtraction repeats up to vh times per
-        ;; column. Same treatment as the vh-1 hoist above.
-        vw-1        (php/- vw 1)
-        ;; Wall band cells, keyed row*vw+col, filled column-major below so
-        ;; each column resolves its kind and texture constants once, not
-        ;; once per row. The row loop then reads the band with one aget.
-        wall-cells  (php/array)
-        sky-lims    (php/array)
-        floor-froms (php/array)]
-    (loop [col 0]
-      (when (php/< col vw)
-        (let [top        (buf-get tops col)
-              bot        (buf-get bots col)
-              ;; Sub-row seam mixing (see build-wall-sub-bounds): the
-              ;; sky/floor limits come from wsub only on mix columns, since
-              ;; the wsub fallbacks predate the enemy zone pass.
-              mixw?      (php/=== 1 (php/aget wsub-mix col))
-              sky-lim    (if mixw? (php/aget wsub-skylim col) top)
-              floor-from (if mixw? (php/aget wsub-floorfrom col) bot)
-              row-lo     (php/max 0 sky-lim)
-              row-hi     (php/min vh floor-from)
-              lvl        (buf-get shades-tex-level col)
-              u          (buf-get shades-tex-u col)
-              tpx        (buf-get shades-tex-px col)
-              tsz        (php/intval (buf-get shades-tex-sz col))
-              tszm1      (php/- tsz 1)
-              fade       (php/aget tex-fade-table lvl)]
-          (php/aset sky-lims col sky-lim)
-          (php/aset floor-froms col floor-from)
-          (cond
-            ;; Glyph-mode enemy zones (sprite mode skips so the real wall
-            ;; resolves behind the billboard).
-            (if sprites-on false (buf-get emask col))
-            (let [mid   (buf-get mids col)
-                  lower (buf-get lowers col)
-                  head  (buf-get eheads col)
-                  body  (buf-get ebodys col)
-                  legs  (buf-get elegss col)]
-              (loop [row row-lo]
-                (when (php/< row row-hi)
-                  (php/aset wall-cells (php/+ (php/* row vw) col)
-                            (if (php/< row mid) head (if (php/< row lower) body legs)))
-                  (recur (php/+ row 1)))))
-            ;; Mix columns sample the wall texture against the SUB-row
-            ;; bounds: interior cells take the straight two-sample path;
-            ;; the one or two boundary cells per column resolve each ▀
-            ;; sub-row as sky / wall / floor with the graduated dark seam
-            ;; accents (same mixer as the pixel-doubled emitter, sub-row
-            ;; codes via pack-reg slots 1-2).
-            mixw?
-            (let [ts-sub (php/aget wsub-top col)
-                  bs-sub (php/aget wsub-bot col)
-                  whs    (php/max 1 (php/- bs-sub ts-sub))
-                  bs-2   (php/- bs-sub 2)]
-              (loop [row row-lo]
-                (when (php/< row row-hi)
-                  (let [idx (php/+ (php/* row vw) col)
-                        s2  (php/* 2 row)
-                        s2b (php/+ s2 1)
-                        rel (php/- s2 ts-sub)]
-                    (if (if (php/> rel 0) (php/< s2b bs-2) false)
-                      ;; Wall INTERIOR. flat-walltex? paints it as one flat
-                      ;; cell from a single texel; the seam/silhouette cells
-                      ;; keep their sub-pixel resolution.
-                      (if flat-walltex?
-                        (php/aset wall-cells idx
-                                  (php/aget bg-cell-cache (php/aget fade (php/aget tpx (php/+ (php/* (php/min tszm1 (php/intdiv (php/* rel tsz) whs)) tsz) u)))))
-                        (php/aset wall-cells idx
-                                  (halfblock (php/aget fade (php/aget tpx (php/+ (php/* (php/min tszm1 (php/intdiv (php/* rel tsz) whs)) tsz) u)))
-                                             (php/aget fade (php/aget tpx (php/+ (php/* (php/min tszm1 (php/intdiv (php/* (php/+ rel 1) tsz) whs)) tsz) u))))))
-                      (if quad?
-                        ;; Quad silhouette AA: sample the wall edge at TWO
-                        ;; sub-columns (bounds lerped 0.25 toward each
-                        ;; neighbour) × the two sub-rows, tag each of the 2×2
-                        ;; as sky / wall / floor, and emit the quadrant
-                        ;; glyph. Collapses to ▀ when the edge doesn't split
-                        ;; the cell.
-                        (let [tlb  (if (php/> col 0) (php/aget wsub-top (php/- col 1)) ts-sub)
-                              trb  (if (php/< col vw-1) (php/aget wsub-top (php/+ col 1)) ts-sub)
-                              blb  (if (php/> col 0) (php/aget wsub-bot (php/- col 1)) bs-sub)
-                              brb  (if (php/< col vw-1) (php/aget wsub-bot (php/+ col 1)) bs-sub)
-                              ;; Fractional on purpose: rounding to whole
-                              ;; sub-rows would snap back to ts/bs and never
-                              ;; split the cell.
-                              ts-l (php/+ (php/* 0.75 ts-sub) (php/* 0.25 tlb))
-                              ts-r (php/+ (php/* 0.75 ts-sub) (php/* 0.25 trb))
-                              bs-l (php/+ (php/* 0.75 bs-sub) (php/* 0.25 blb))
-                              bs-r (php/+ (php/* 0.75 bs-sub) (php/* 0.25 brb))
-                              wc2  (php/aget fade (php/aget tpx (php/+ (php/* (php/min tszm1 (php/max 0 (php/intdiv (php/* rel tsz) whs))) tsz) u)))
-                              wl2  (if (php/>= s2 (php/- bs-sub 1)) (php/aget seam-darken-16 wc2)
-                                       (if (php/>= s2 bs-2) (php/aget seam-darken-8 wc2)
-                                           (if (php/=== s2 ts-sub) (php/aget seam-darken-5 wc2) wc2)))
-                              wc2b (php/aget fade (php/aget tpx (php/+ (php/* (php/min tszm1 (php/max 0 (php/intdiv (php/* (php/+ rel 1) tsz) whs))) tsz) u)))
-                              wl2b (if (php/>= s2b (php/- bs-sub 1)) (php/aget seam-darken-16 wc2b)
-                                       (if (php/>= s2b bs-2) (php/aget seam-darken-8 wc2b)
-                                           (if (php/=== s2b ts-sub) (php/aget seam-darken-5 wc2b) wc2b)))
-                              sk2  (php/aget sky-sub-codes s2)
-                              sk2b (php/aget sky-sub-codes s2b)
-                              fl2  (floor-code-at s2 col)
-                              fl2b (floor-code-at s2b col)
-                              qtl  (if (php/< s2 ts-l) sk2 (if (php/>= s2 bs-l) fl2 wl2))
-                              qtr  (if (php/< s2 ts-r) sk2 (if (php/>= s2 bs-r) fl2 wl2))
-                              qbl  (if (php/< s2b ts-l) sk2b (if (php/>= s2b bs-l) fl2b wl2b))
-                              qbr  (if (php/< s2b ts-r) sk2b (if (php/>= s2b bs-r) fl2b wl2b))]
-                          (php/aset wall-cells idx
-                                    (if (if (php/=== qtl qtr) (php/=== qbl qbr) false)
-                                      (hb qtl qbl)
-                                      (quadblock qtl qtr qbl qbr))))
-                        ;; Seam accents: graduated dark border tracing the
-                        ;; exact wall/floor + wall/sky diagonals.
-                        (do
-                          (seam-shade! 1 s2 rel)
-                          (seam-shade! 2 s2b (php/+ rel 1))
-                          (php/aset wall-cells idx
-                                    (halfblock (php/aget pack-reg 1) (php/aget pack-reg 2)))))))
-                  (recur (php/+ row 1)))))
-            ;; Non-mix columns: whole-cell edge + shadow bands, then the
-            ;; cell-bound texture sample. tex-level < 0 (boss door / blood
-            ;; column, or textures disabled) falls back to the flat shade.
-            :else
-            (let [top-edge   (buf-get shades-top-edge col)
-                  top-shadow (buf-get shades-top-shadow col)
-                  bot-edge   (buf-get shades-bot-edge col)
-                  bot-shadow (buf-get shades-bot-shadow col)
-                  flat-shade (buf-get shades-normal col)
-                  top-next   (php/+ top 1)
-                  bot-1      (php/- bot 1)
-                  bot-2      (php/- bot 2)
-                  tex-cell?  (if tex-on? (php/>= lvl 0) false)
-                  wh         (buf-get shades-wall-h col)
-                  ;; rel2 counts SUB-rows, so the stride is half the
-                  ;; texture edge (#462).
-                  thalf      (php/intdiv tsz 2)]
-              (loop [row row-lo]
-                (when (php/< row row-hi)
-                  (let [idx (php/+ (php/* row vw) col)]
-                    (cond
-                      (php/=== row top)      (php/aset wall-cells idx top-edge)
-                      (php/=== row top-next) (php/aset wall-cells idx top-shadow)
-                      (php/=== row bot-1)    (php/aset wall-cells idx bot-edge)
-                      (php/=== row bot-2)    (php/aset wall-cells idx bot-shadow)
-                      tex-cell?
-                      (if subpixel?
-                        ;; Half-block wall: two V samples down the column
-                        ;; (same U, same fog level) stacked into one ▀ cell.
-                        (let [rel2 (php/* 2 (php/- row top))
-                              tvt  (php/min tszm1 (php/intdiv (php/* rel2 thalf) wh))
-                              tvb  (php/min tszm1 (php/intdiv (php/* (php/+ rel2 1) thalf) wh))]
-                          (php/aset wall-cells idx
-                                    (halfblock (php/aget fade (php/aget tpx (php/+ (php/* tvt tsz) u)))
-                                               (php/aget fade (php/aget tpx (php/+ (php/* tvb tsz) u))))))
-                        (let [tv (php/min tszm1 (php/intdiv (php/* (php/- row top) tsz) wh))]
-                          (php/aset wall-cells idx
-                                    (php/aget bg-cell-cache (php/aget fade (php/aget tpx (php/+ (php/* tv tsz) u)))))))
-                      :else
-                      (php/aset wall-cells idx flat-shade)))
-                  (recur (php/+ row 1))))))
-          (recur (php/+ col 1)))))
-    (dotimes [row vh]
-      (let [;; Row-constant hoists: gradient rows, floor-cast row
-                ;; terms and the minimap column limit don't vary by
-                ;; column — resolve once per row, not per cell.
-            sky-plain     (buf-get sky-gradient row)
-            flr-plain     (buf-get floor-gradient row)
-            sky-hb-row    (buf-get sky-hb row)
-            blood-sky-row (if blood-sky-gradient (buf-get blood-sky-gradient row) nil)
-                ;; Intentional alias (same as the gradient pair): blood
-                ;; floor = blood sky, one uniform red wash.
-            blood-flr-row blood-sky-row
-            rowbase       (php/* row vw)
-            mini-lim      (if (and (php/>= row mini-row-lo) (php/<= row mini-row-hi)) mini-col0 vw)
-            cap-this-row? (php/=== row cap-row)
-            s-top         (php/* 2 row)
-            s-bot         (php/+ s-top 1)
-            dpt           (php/aget floor-dperp-sub s-top)
-            dpb           (php/aget floor-dperp-sub s-bot)
-            flr-fade-top  (php/aget ftab (php/aget floor-level-sub s-top))
-            flr-fade-bot  (php/aget ftab (php/aget floor-level-sub s-bot))
-            dp-cell       (buf-get floor-dperp row)
-            ;; Floor texture level per row (#462), resolved once here
-            ;; because the distance is row-constant. Off -> 64, and the
-            ;; indices below are the literal math they always were.
-            fszt          (floor-mip-size texmip? dpt)
-            fszb          (floor-mip-size texmip? dpb)
-            fszc          (floor-mip-size texmip? dp-cell)
-            fpxt          (get floor-tex-mips fszt)
-            fpxb          (get floor-tex-mips fszb)
-            fpxc          (get floor-tex-mips fszc)
-            flr-fade-cell (php/aget ftab (buf-get floor-level row))]
-        (loop [col 0 prev nil run 0]
-          (if (php/>= col vw)
-            (when (php/> run 0)
-              (buf-push parts prev)
-              (when (php/> run 1)
-                (buf-push parts (php/str_repeat (if (php/str_ends_with prev " ") " "
-                                                    (if (php/str_ends_with prev "m") prev (php/mb_substr prev -1)))
-                                                (php/- run 1)))))
-            (do
-                  ;; Resolve this cell into cell-reg[0]: base kind first
-                  ;; (sky / floor / glyph zones / edges / wall body),
-                  ;; then the sprite + blood-paint overlays overwrite in
-                  ;; priority order (blood-paint > sprite > base).
-                  ;; Minimap-covered cells skip it all — the blit
-                  ;; overdraws them, so they emit the sky row.
-              (let [in-blood? (if blood-sky-gradient
-                                (php/> (buf-get blood-cols col) 0.4)
-                                false)]
-                (if (php/>= col mini-lim)
-                  (php/aset cell-reg 0 (if in-blood? blood-sky-row sky-plain))
-                  (do
-                    (cond
-                      ;; Half-block sky stacks two gradient sub-rows per cell
-                      ;; (2× vertical). Blood columns keep the flat red wash.
-                      (php/< row (php/aget sky-lims col))
-                      (php/aset cell-reg 0 (if in-blood? blood-sky-row (if subpixel? sky-hb-row sky-plain)))
-                      (php/>= row (php/aget floor-froms col))
-                      (cond
-                        in-blood?
-                        (php/aset cell-reg 0 blood-flr-row)
-                        floor-flat?
-                        (php/aset cell-reg 0 flr-plain)
-                        :else
-                        (if (and subpixel? (not flat-walltex?))
-                          (if quad?
-                              ;; Quad floor: 2×2 ground texels per cell at
-                              ;; sub-column precision (the per-column cast has
-                              ;; no sub-column ray, so the left/right basis is
-                              ;; lerped 0.25 toward each neighbour). Collapses
-                              ;; to the ▀ cell when left==right so flat / far
-                              ;; floor still RLE-coalesces; quadblock only fires
-                              ;; where the extra horizontal detail is real.
-                            (let [fdx  (buf-get floordxs col)
-                                  fdy  (buf-get floordys col)
-                                  fdxl (if (php/> col 0)
-                                         (php/+ (php/* 0.75 fdx) (php/* 0.25 (buf-get floordxs (php/- col 1)))) fdx)
-                                  fdyl (if (php/> col 0)
-                                         (php/+ (php/* 0.75 fdy) (php/* 0.25 (buf-get floordys (php/- col 1)))) fdy)
-                                  fdxr (if (php/< col vw-1)
-                                         (php/+ (php/* 0.75 fdx) (php/* 0.25 (buf-get floordxs (php/+ col 1)))) fdx)
-                                  fdyr (if (php/< col vw-1)
-                                         (php/+ (php/* 0.75 fdy) (php/* 0.25 (buf-get floordys (php/+ col 1)))) fdy)
-                                  fxtl (php/+ pfx (php/* dpt fdxl)) fytl (php/+ pfy (php/* dpt fdyl))
-                                  fxtr (php/+ pfx (php/* dpt fdxr)) fytr (php/+ pfy (php/* dpt fdyr))
-                                  fxbl (php/+ pfx (php/* dpb fdxl)) fybl (php/+ pfy (php/* dpb fdyl))
-                                  fxbr (php/+ pfx (php/* dpb fdxr)) fybr (php/+ pfy (php/* dpb fdyr))
-                                  ftl  (php/aget flr-fade-top (php/aget fpxt (php/+ (php/* (php/intval (php/* (php/- fytl (php/floor fytl)) fszt)) fszt) (php/intval (php/* (php/- fxtl (php/floor fxtl)) fszt)))))
-                                  ftr  (php/aget flr-fade-top (php/aget fpxt (php/+ (php/* (php/intval (php/* (php/- fytr (php/floor fytr)) fszt)) fszt) (php/intval (php/* (php/- fxtr (php/floor fxtr)) fszt)))))
-                                  fbl  (php/aget flr-fade-bot (php/aget fpxb (php/+ (php/* (php/intval (php/* (php/- fybl (php/floor fybl)) fszb)) fszb) (php/intval (php/* (php/- fxbl (php/floor fxbl)) fszb)))))
-                                  fbr  (php/aget flr-fade-bot (php/aget fpxb (php/+ (php/* (php/intval (php/* (php/- fybr (php/floor fybr)) fszb)) fszb) (php/intval (php/* (php/- fxbr (php/floor fxbr)) fszb)))))]
-                              (php/aset cell-reg 0
-                                        (if (if (php/=== ftl ftr) (php/=== fbl fbr) false)
-                                          (hb ftl fbl)
-                                          (quadblock ftl ftr fbl fbr))))
-                              ;; Half-block floor: two stacked ground
-                              ;; samples (top sub-row = farther) packed
-                              ;; into one ▀ cell. flat-walltex? (the Fast
-                              ;; render setting) drops to the single-sample
-                              ;; flat cell below, halving floor texel work.
-                            (let [fdx (buf-get floordxs col)
-                                  fdy (buf-get floordys col)
-                                  fxt (php/+ pfx (php/* dpt fdx))
-                                  fyt (php/+ pfy (php/* dpt fdy))
-                                  fxb (php/+ pfx (php/* dpb fdx))
-                                  fyb (php/+ pfy (php/* dpb fdy))
-                                  txt (php/intval (php/* (php/- fxt (php/floor fxt)) fszt))
-                                  tyt (php/intval (php/* (php/- fyt (php/floor fyt)) fszt))
-                                  txb (php/intval (php/* (php/- fxb (php/floor fxb)) fszb))
-                                  tyb (php/intval (php/* (php/- fyb (php/floor fyb)) fszb))
-                                  tct (php/aget fpxt (php/+ (php/* tyt fszt) txt))
-                                  tcb (php/aget fpxb (php/+ (php/* tyb fszb) txb))]
-                              (php/aset cell-reg 0
-                                        (hb (php/aget flr-fade-top tct)
-                                            (php/aget flr-fade-bot tcb)))))
-                          (let [fx (php/+ pfx (php/* dp-cell (buf-get floordxs col)))
-                                fy (php/+ pfy (php/* dp-cell (buf-get floordys col)))
-                                tx (php/intval (php/* (php/- fx (php/floor fx)) fszc))
-                                ty (php/intval (php/* (php/- fy (php/floor fy)) fszc))
-                                tc (php/aget fpxc (php/+ (php/* ty fszc) tx))]
-                            (php/aset cell-reg 0
-                                      (paint-bg (php/aget flr-fade-cell tc))))))
-                      :else
-                      (php/aset cell-reg 0 (php/aget wall-cells (php/+ rowbase col))))
-                        ;; Sprite overlay: the sampled Freedoom pixel
-                        ;; replaces the base cell; transparent pixels
-                        ;; keep it (wall/floor shows through).
-                    (when sprites-on
-                      (when (buf-get emask col)
-                        (when (php/>= row (buf-get e-stop col))
-                          (when (php/< row (buf-get e-sbot col))
-                            (let [sc (enemy-sprite-cell
-                                      (buf-get e-spx col) (buf-get e-sw col) (buf-get e-sh col)
-                                      (buf-get e-sx col) (buf-get e-sxr col)
-                                      (buf-get e-stop col) (buf-get e-sbot col) row
-                                      (buf-get e-fade col))]
-                              (when sc (php/aset cell-reg 0 sc)))))))
-                        ;; Blood-paint decal wins over sprite + base.
-                    (let [bp (buf-get bp-trc (php/+ rowbase col))]
-                      (when bp (php/aset cell-reg 0 bp))))))
-                  ;; Stash the real rendered cell under the crosshair so
-                  ;; the reticle BG matches it exactly (one cell/frame).
-              (when cap-this-row?
-                (when (php/=== col cap-col)
-                  (php/aset center-cap 0 (php/aget cell-reg 0))))
-              (let [c (php/aget cell-reg 0)]
-                (cond
-                  (php/=== run 0)  (recur (php/+ col 1) c 1)
-                  (php/=== c prev) (recur (php/+ col 1) prev (php/+ run 1))
-                  :else            (do
-                                     (buf-push parts prev)
-                                     (when (php/> run 1)
-                                       (buf-push parts (php/str_repeat (if (php/str_ends_with prev " ") " "
-                                                                           (if (php/str_ends_with prev "m") prev (php/mb_substr prev -1)))
-                                                                       (php/- run 1))))
-                                     (recur (php/+ col 1) c 1))))))))
-      (buf-push parts "\e[0m\n"))
-    [parts center-cap]))
+(defn- paint-overlays
+  "Thread every overlay over the scene, later ones on top. PHP arrays pass by
+   value: threading hands each painter the only reference, so none of them
+   copies the buffer."
+  [parts world stats scene projs vw vh map-col map-row map-rows panel]
+  (let [{:keys [dists nearest backing]} scene
+        t                               (or (:game-time stats) 0.0)
+        shear                           (php/+ (pitch-rows (or (:pitch (:player world)) 0.0) vh)
+                                               (bob-rows (or (:bob-phase world) 0.0) (or (:view-bob stats) 0.0) vh))
+        bloody?                         (php/> (or (:iframes stats) 0.0) 0.0)
+        firing                          (if (php/> (or (:fire-anim stats) 0.0) 0.0) 1 0)
+        aim-col                         (or (:aim-col stats) (php/intdiv vw 2))
+        aim-row                         (or (:aim-row stats) (php/intdiv vh 2))
+        aim-bg                          (backing (php/max 0 (php/min (php/- vh 1) (php/- aim-row firing)))
+                                                 (php/max 0 (php/min (php/- vw 1) aim-col)))
+        ;; Text on rows 2 and 3 stops at the minimap's left edge.
+        text-vw                         (if (php/> map-rows 0) (php/max 1 (php/- map-col 2)) vw)
+        {:keys [left top bottom]}       panel]
+    (-> parts
+        (paint-checkpoint-arch world vw vh dists nearest shear left top bottom)
+        (paint-fortress-clues world vw vh dists nearest shear left top bottom)
+        (paint-crosshair stats vw vh aim-bg)
+        (paint-blood-drops stats vw vh)
+        (paint-heartbeat-vignette stats vw vh)
+        (paint-hit-vignette stats bloody? vw vh)
+        (paint-berserk-tint t stats vw vh)
+        (paint-heat-bar t stats vw vh)
+        (paint-kill-streak stats map-col map-row map-rows)
+        (paint-compass world vw)
+        (paint-rear-warning t stats vw)
+        (paint-low-ammo t stats vw)
+        (paint-game-info stats text-vw)
+        (paint-berserk-badge t stats vw)
+        (paint-invuln-badge t stats vw)
+        (paint-hearts-hud t stats bloody?)
+        (paint-text-weapon world stats scene vw vh)
+        (paint-empty-click stats vw vh)
+        (paint-reload-reminder stats vw vh)
+        (paint-locked-bump stats vw vh)
+        (paint-enemy-hp-flashes projs vw vh shear)
+        (paint-attack-telegraphs projs vw vh dists nearest shear)
+        (paint-message stats text-vw vh)
+        (paint-hint-strip stats vw vh)
+        (paint-save-flash stats vw vh)
+        (paint-reload-ready stats vw vh)
+        (paint-intro-splash stats vw vh)
+        (paint-menus stats vw vh))))
 
 (defn frame->string
   "Render the world sized to cols x rows. Walls project at a constant
@@ -1613,950 +274,32 @@
   [world stats cols rows]
   (let [{:keys [vw vh map-col map-row map-step map-mw]}
         (layout cols rows (count (first (:grid world))) stats)
-        ;; Pixel-doubled mode (auto-picked by the game loop on machines
-        ;; where full detail can't hold a smooth framerate): the SCENE
-        ;; renders at half resolution (svw × svh, the view a half-size
-        ;; terminal would show) and each scene cell paints a 2×2
-        ;; terminal block, quartering the per-cell render cost while
-        ;; still filling the whole terminal. Text/HUD overlays keep
-        ;; full-resolution coordinates. px-sc scales scene-coordinate
-        ;; painters (door face, glyph-mode enemy faces) back to
-        ;; terminal coordinates.
-        linux-console?                     (boolean (get stats :linux-console?))
-        px2?                               (boolean (get stats :px2?))
-        px-sc                              (if px2? 2 1)
-        svw                                (if px2? (php/intdiv (php/+ vw 1) 2) vw)
-        svh                                (if px2? (php/intdiv (php/+ vh 1) 2) vh)
-        ;; Look up/down camera pitch -> integer horizon shear in SCENE
-        ;; rows. Computed once; threaded into every horizon=svh/2 site
-        ;; (wall tops, sub-row seam bounds, floor-cast tables, sky/floor
-        ;; gradients, sprite anchors) so the whole scene shears together.
-        ;; pr=0 (default, no pitch) leaves every site at its original
-        ;; centre, so the render is byte-identical to the no-pitch path.
-        ;; POSITIVE pitch (look up) => POSITIVE pr => band slides DOWN.
-        ;; View bob (#411) adds a walk-cycle term to the SAME pr, so the
-        ;; whole scene nods together. bob-int 0 (View bob off, the default)
-        ;; or bob-ph 0 (at rest) contributes exactly 0 rows, so a bob-off /
-        ;; resting frame stays byte-identical to the no-bob path. A moving
-        ;; bob varies pr, so the (vh, pr)-keyed frame-gradients memo below
-        ;; rebuilds more often; benched negligible (worst case, pr flipping
-        ;; every frame: +0.04ms @120x30, +0.28ms @180x40 vs a 5-7ms frame)
-        ;; and only paid with View bob on. See docs/performance.md.
-        bob-ph                             (or (:bob-phase world) 0.0)
-        bob-int                            (get stats :view-bob 0.0)
-        pitch-offset                                 (php/+ (pitch-rows (or (:pitch (:player world)) 0.0) svh)
-                                                            (bob-rows bob-ph bob-int svh))
-        ;; Sub-row twin: the half-block sky / floor-cast tables index at
-        ;; 2 sub-rows per SCENE row at full detail and 2 per PASSED-vh row
-        ;; in px2 (where the table is built at 2·svh). They scale `pr` by
-        ;; 2 internally, so a px2 scene-row shift needs 2·pr handed in to
-        ;; land 4 sub-rows per scene cell - matching the n=4 wall bounds.
-        pr-sub                             (if px2? (php/* 2 pitch-offset) pitch-offset)
-        ;; Full-resolution pitch shear (rows): the HP-flash overlay floats
-        ;; at terminal resolution (vh, not svh), so it tracks the sprite
-        ;; head using the vh-scaled offset.
-        pr-full                            (php/+ (pitch-rows (or (:pitch (:player world)) 0.0) vh)
-                                                  (bob-rows bob-ph bob-int vh))
-        bloody?                            (php/> (or (get stats :iframes) 0.0) 0.0)
-        ;; Graphical terminals keep walls + sky grayscale: enemy colours pop against
-        ;; neutral stonework, and far walls fade toward near-black
-        ;; (shade-table[0] = code 232) like an unseen horizon. The FLOOR
-        ;; gradient carries a per-level theme tint (#417): its base code
-        ;; is resolved from the level's :theme and threaded into the
-        ;; memoized gradient bundle (rebaked only on level change).
-        stbl                               shade-table
-        theme                              (:theme world)
-        floor-base                         (theme-floor-code theme)
-        ;; Sky/floor gradients (+ blood + code twins) PLUS the sub-row
-        ;; sky codes and the four floor-cast tables are all memoized in
-        ;; one bundle (see frame-gradients): every one of
-        ;; them is a pure function of (svh, pr, sub-vh, pr-sub), so the
-        ;; per-frame rebuild is gone for all ten arrays, not just the 6
-        ;; gradients. `sub-vh` only differs from svh in pixel-doubled
-        ;; mode (2×svh instead of svh); at full detail it collapses back
-        ;; to svh so the memo key degenerates to the pre-existing (svh, pr).
-        sub-vh                             (if px2? (php/* 2 svh) svh)
-        grads                              (frame-gradients svh pitch-offset sub-vh pr-sub floor-base linux-console?)
-        sky-gradient                       (:sky grads)
-        ;; Half-block sky: per-row ▀ cell stacking two sub-rows of the
-        ;; horizon gradient (2× vertical smoothness). Row-constant, so it
-        ;; still RLE-coalesces. Used when subpixel? is on (blood keeps the
-        ;; flat red gradient).
-        sky-hb                             (:sky-hb grads)
-        ;; Raw sub-row sky codes: the same gradient curve as sky-hb left
-        ;; unpacked. The pixel-doubled emitter paints sub-row 2r on the
-        ;; upper output row and 2r+1 on the lower as two solid cells;
-        ;; the full-detail seam mixer blends the code at a wall-top
-        ;; boundary sub-row into its ▀ cell. Sized to the path's
-        ;; sub-row space (4 per scene cell in px2, 2 per cell in px1).
-        sky-sub-codes                      (:sky-sub-codes grads)
-        ;; Floor: same grey gradient with subtle tile banding (odd
-        ;; rows one fade step darker).
-        floor-gradient                     (:floor grads)
-        ;; Pre-baked red gradients used when a column sits inside the
-        ;; blood band: sky + floor go red for those cols so the band
-        ;; reads as a coherent red corner, not red walls floating in a
-        ;; grey ceiling. nil unless bloody? so the inner row loop
-        ;; short-circuits the blood swap (the cache always holds them;
-        ;; the bloody? gate keeps the nil-when-inactive contract).
-        ;; The blood floor intentionally reuses this same gradient (one
-        ;; uniform red wash top-to-bottom): the row loops below read
-        ;; their per-row blood value from blood-sky-gradient for both
-        ;; sky AND floor cells.
-        blood-sky-gradient                 (when bloody? (:blood-sky grads))
-        ;; Code-only gradient twins for ▀ half-block edge composition.
-        ;; The top-edge cell blends wall BG with the sky shade AT THAT ROW
-        ;; in FG; using a flat sky-code produced a dark notch at the seam
-        ;; wherever the gradient is brighter than code 236. Similarly the
-        ;; bot-edge blends the floor shade at its row into the BG half.
-        sky-code-gradient                  (:sky-code grads)
-        floor-code-gradient                (:floor-code grads)
-        blood-sky-code-gradient            (when bloody? (:blood-sky-code grads))
-        blood-floor-code-gradient          blood-sky-code-gradient
-        ;; Directional blood mask: per-column intensity in [0, 1]. Only
-        ;; non-zero during i-frames AND when :hurt-side is set. Fades
-        ;; from 1.0 at the screen edge that took the hit toward 0 at
-        ;; the centre. Drives the per-col red-shade swap inside the
-        ;; col-setup loop below. One vw-sized PHP array built per
-        ;; frame; lookup is O(1) inside the loop.
-        blood-cols                         (build-blood-cols svw bloody? (get stats :hurt-side))
-        ehead                              enemy-head
-        ebody                              enemy-body
-        elegs                              enemy-body ; intentional: default legs = body colour (no separate legs def)
-        ;; Pause-aware clock: render samples its blinks/pulses from
-        ;; this instead of wall time so every time-driven animation
-        ;; freezes the moment the game is paused (issue #7).
-        t                                  (or (get stats :game-time) 0.0)
-        ;; Walk-cycle body glyph: same sin-wave selector as the face,
-        ;; offset by π so the body glyph swaps on the OPPOSITE beat from
-        ;; the face. Eye blinks and scales/muscles shift on alternating
-        ;; beats so the monster looks animated without per-enemy state.
-        face-phase                         (php/sin (php/* t 3.0))
-        ;; Cast phase. When the F3 overlay is on, sample microtime
-        ;; around the call so render! can split cast-ms from total
-        ;; frame-ms. The branch is the only debug-gated cost in the
-        ;; off path — a single `(get stats :debug?)` check per frame.
-        debug?                             (get stats :debug?)
-        t-cast-start                       (if debug? (php/microtime true) 0.0)
-        ;; render-scale is a uniform 1 at every size: exact 1:1 cast,
-        ;; crisp walls. The px2 branch below passes 2 to cast-frame
-        ;; directly rather than going through render-scale.
-        scale                              (render-scale svw svh)
-        ;; Pixel-doubled cast: cast at the FULL width with scale 2 (one
-        ;; ray per two columns, full-width FOV tables) and compact every
-        ;; second sample to scene width — same framing as full detail,
-        ;; no zoom. Wall/sprite heights below scale through scene-pd.
-        cast-result
-        (if px2?
-          (compact-cast-2 (cast-frame world vw 2) svw)
-          (cast-frame world svw scale))
-        {:keys [dists hits sides wallxs floordxs floordys hxs hys]} cast-result
-        scene-pd                           (if px2? (php/* 0.5 proj-dist) proj-dist)
-        tex-on?                            (and (not linux-console?) (wall-textures-enabled?))
-        ;; Texture filter (#462): setting ORed with the env override.
-        ;; Written as nested `if`s - an `or` in a binding value
-        ;; closure-compiles (docs/performance.md).
-        texmip?                            (texmip-on? stats)
-        ;; Sub-rows per scene cell: 4 pixel-doubled, 2 at full detail.
-        wall-subrows                       (if px2? 4 2)
-        floor-tex-on?                      (and tex-on? (floor-textures-enabled?))
-        ;; Half-block sub-pixel rendering: ▀ cells with independent
-        ;; top/bottom colours give 2× vertical resolution on floor /
-        ;; walls / sky. Gated by BOTH the env override (subpixel-enabled?,
-        ;; PHEL_DOOM_NO_SUBPIXEL=1) AND the player setting (:subpixel in stats,
-        ;; #332 Terminal.app compat). Default-on: a missing :subpixel key reads
-        ;; as true, so the shipped render + golden fixtures stay byte-identical.
-        subpixel?                          (and (not linux-console?) (subpixel-enabled?)
-                                                (not (php/=== false (get stats :subpixel))))
-        ;; Truecolor distance-fog: floor cells emit 24-bit \e[48;2;r;g;b
-        ;; instead of a nearest-256 code, removing the cube/grey-ramp snap
-        ;; banding. OFF by default (256 parity); the :truecolor setting or
-        ;; PHEL_DOOM_TRUECOLOR=1 turns it on, PHEL_DOOM_NO_TRUECOLOR=1 forces
-        ;; it off. Only the full-detail (px1) floor path honours it.
-        truecolor?                         (and (not (no-truecolor?))
-                                                (if (force-truecolor?)
-                                                  true
-                                                  (boolean (get stats :truecolor))))
-        ;; Quad detail: pack a 2×2 quadrant glyph where the four sub-pixels
-        ;; differ — smoothing the wall SILHOUETTE staircase (the visible win,
-        ;; high-contrast wall/sky edge) and adding horizontal floor texel
-        ;; detail. OFF by default; honoured only with sub-pixel on, full-detail
-        ;; px1. Collapses to the ▀ half-block where there's no horizontal
-        ;; detail, so flat / far surfaces stay byte-cheap.
-        quad?                              (and (not (no-quad?))
-                                                (if (force-quad?)
-                                                  true
-                                                  (boolean (get stats :quad))))
-        flat-walltex?                      (or (flat-walltex-on?) (boolean (get stats :fast-walls)))
-        ;; Room lighting (#418): per-cell shade bias folded into the wall
-        ;; shade index. OFF by default (opt-in :light setting, like view-bob):
-        ;; when off, light-grid is nil so compute-wall-shades adds +0 and the
-        ;; frame is byte-identical. `gw` is the grid width for the y*w+x key.
-        light?                             (boolean (get stats :light))
-        light-grid                         (if light? (:light-grid world) nil)
-        gw                                 (:width world)
-        ;; Floor-cast inputs: player position + per-row perpendicular
-        ;; distance / fog level for the textured ground plane. The cell-
-        ;; res arrays drive the single-texel floor; the sub arrays (2×
-        ;; vertical) drive the half-block floor. All four live in the
-        ;; `grads` memo bundle (see frame-gradients).
-        {pfx :x pfy :y}                    (:player world)
-        floor-dperp                        (:floor-dperp grads)
-        floor-level                        (:floor-level grads)
-        floor-dperp-sub                    (:floor-dperp-sub grads)
-        floor-level-sub                    (:floor-level-sub grads)
-        _                                  (when debug?
-                                             (record-cast-ms!
-                                              (php/* (php/- (php/microtime true) t-cast-start) 1000.0)))
-        ;; Half-block edge cells need the sky/floor colour CODE for
-        ;; the current palette so the composer can write
-        ;; "\e[48;5;WALL;38;5;SKYm▀" and let ▀'s upper half show sky.
-        ctbl                               shade-code-table
-        ;; Calmer 3D view: doors and the aggro head are held STEADY on
-        ;; their bright frame instead of pulsing between two shades. The
-        ;; door already reads as a door from its glyph + full-brightness
-        ;; shade (and stays findable down the arena); the aggro head reads
-        ;; as 'in striking range' from its bright head colour.
-        door-shade-now                     "\e[48;5;130;38;5;226m▌"
-        door-code-now                      "130"
-        boss-door-shade-now                "\e[48;5;124;38;5;226;1m▌"
-        boss-door-code-now                 "124"
-        ;; Once the boss dies (combat stamps :boss into held-keys) the
-        ;; boss-locked exit renders as the normal orange door, signalling
-        ;; it's now walk-through.
-        boss-unlocked?                     (and (php/=== (:door-lock world) :boss)
-                                                (contains? (or (:held-keys world) #{}) :boss))
-        ;; Pickup pulse: systole/diastole BG + matching centre glyph
-        ;; both swap on the same beat so the icon throbs in tempo. Kept:
-        ;; a gentle two-shade glow that draws the eye to interactables,
-        ;; NOT an on/off blink. (See docs/rendering.md, calm-view note.)
-        heart-bright?                      (pulse t pulse-freq-heart)
-        heart-shade-now                    (if heart-bright? heart-shade-bright heart-shade)
-        heart-glyph-now                    (if heart-bright? heart-glyph-bright heart-glyph)
-        armor-bright?                      (pulse t pulse-freq-armor)
-        ;; Aggro head held steady-bright (calm 3D view): a monster in
-        ;; striking range shows its full head colour, no throb.
-        armor-shade-now                    (if armor-bright? armor-shade-bright armor-shade)
-        armor-glyph-now                    (if armor-bright? armor-glyph-bright armor-glyph)
-        ;; Ammo-box pulse: warm-brown crate to yellow flare at 7 rad/s
-        ;; — slower than hearts so the two pickup types read distinct
-        ;; even when both are in frame.
-        ammo-bright?                       (pulse t pulse-freq-ammo)
-        ammo-shade-now                     (if ammo-bright? ammo-shade-bright ammo-shade)
-        ammo-glyph-now                     (if ammo-bright? ammo-glyph-bright ammo-glyph)
-        ;; Berserk pulse — faster than ammo so a rage sphere flashes
-        ;; the most aggressively of any pickup, telegraphing the buff.
-        berserk-bright?                    (pulse t pulse-freq-berserk)
-        berserk-shade-now                  (if berserk-bright? berserk-shade-bright berserk-shade)
-        berserk-glyph-now                  (if berserk-bright? berserk-glyph-bright berserk-glyph)
-        ;; Invuln pulse — different cadence (8 rad/s) so a sphere on
-        ;; the same screen as a berserk doesn't sync up into one beat.
-        invuln-bright?                     (pulse t pulse-freq-invuln)
-        invuln-shade-now                   (if invuln-bright? invuln-shade-bright invuln-shade)
-        invuln-glyph-now                   (if invuln-bright? invuln-glyph-bright invuln-glyph)
-        ;; Soulsphere pulse — slower than invuln so a co-spawn reads
-        ;; with two distinct cadences instead of synced flashes.
-        soulsphere-bright?                 (pulse t pulse-freq-soulsphere)
-        soulsphere-shade-now               (if soulsphere-bright? soulsphere-shade-bright soulsphere-shade)
-        soulsphere-glyph-now               (if soulsphere-bright? soulsphere-glyph-bright soulsphere-glyph)
-        ;; Armor-shard pulse: faster than the full armor pickup
-        ;; (5 rad/s) so a shard sitting next to an armor item reads
-        ;; with a quicker tempo - matches its 'common chip drop'
-        ;; feel vs the rarer fuller pickup.
-        armor-shard-bright?                (pulse t pulse-freq-armor-shard)
-        armor-shard-shade-now              (if armor-shard-bright? armor-shard-shade-bright armor-shard-shade)
-        armor-shard-glyph-now              (if armor-shard-bright? armor-shard-glyph-bright armor-shard-glyph)
-        ;; Backpack pulse — slowest of the powerup family so the
-        ;; one-shot pickup reads as 'permanent gear' rather than a
-        ;; ticking buff.
-        backpack-bright?                   (pulse t pulse-freq-backpack)
-        backpack-shade-now                 (if backpack-bright? backpack-shade-bright backpack-shade)
-        backpack-glyph-now                 (if backpack-bright? backpack-glyph-bright backpack-glyph)
-        ;; Keycards pulse at the same beat as pickups; colour is per-
-        ;; card so paint-keycards-into picks the right shade.
-        keycard-bright?                    (pulse t pulse-freq-keycard)
-        keycard-blue-shade-now             (if keycard-bright? keycard-blue-bright keycard-blue-shade)
-        keycard-blue-glyph-now             (if keycard-bright? keycard-blue-glyph-bright keycard-blue-glyph)
-        keycard-red-shade-now              (if keycard-bright? keycard-red-bright keycard-red-shade)
-        keycard-red-glyph-now              (if keycard-bright? keycard-red-glyph-bright keycard-red-glyph)
-        keycard-yellow-shade-now           (if keycard-bright? keycard-yellow-bright keycard-yellow-shade)
-        keycard-yellow-glyph-now           (if keycard-bright? keycard-yellow-glyph-bright keycard-yellow-glyph)
-        weapon-pickup-bright?              (pulse t pulse-freq-weapon-pickup)
-        shotgun-pickup-shade-now           (if weapon-pickup-bright? shotgun-pickup-bright shotgun-pickup-shade)
-        shotgun-pickup-glyph-now           (if weapon-pickup-bright? shotgun-pickup-glyph-bright shotgun-pickup-glyph)
-        chaingun-pickup-shade-now          (if weapon-pickup-bright? chaingun-pickup-bright chaingun-pickup-shade)
-        chaingun-pickup-glyph-now          (if weapon-pickup-bright? chaingun-pickup-glyph-bright chaingun-pickup-glyph)
-        bfg-pickup-shade-now               (if weapon-pickup-bright? bfg-pickup-bright bfg-pickup-shade)
-        bfg-pickup-glyph-now               (if weapon-pickup-bright? bfg-pickup-glyph-bright bfg-pickup-glyph)
-        incinerator-pickup-shade-now       (if weapon-pickup-bright? incinerator-pickup-bright incinerator-pickup-shade)
-        incinerator-pickup-glyph-now       (if weapon-pickup-bright? incinerator-pickup-glyph-bright incinerator-pickup-glyph)
-        rocket-pickup-shade-now            (if weapon-pickup-bright? rocket-pickup-bright rocket-pickup-shade)
-        rocket-pickup-glyph-now            (if weapon-pickup-bright? rocket-pickup-glyph-bright rocket-pickup-glyph)
-        ;; Atmospheric haze pulls walls toward black as lives drop, so
-        ;; the world reads as 'consumed by darkness' the closer the
-        ;; player is to dying. Sky / floor untouched; doors keep their
-        ;; full-brightness pulse so the exit stays findable.
-        ;; HP is a half-heart pool (10 = full): haze ramps over the last
-        ;; ~3 hearts, deepening toward the last half-heart. The muzzle flash
-        ;; (#413) subtracts a brief extralight for the frame or two after a
-        ;; shot, so the net shift can go negative (walls brighten); the
-        ;; wall shade kernel clamps idx to [0,23] to absorb it.
-        haze-shift                         (php/- (haze-shift-for-lives (get stats :lives))
-                                                  (fire-extralight (or (get stats :fire-anim) 0.0)
-                                                                   (or (get stats :fire-anim-duration) fire-anim-seconds)))
-        ;; Per-column wall geometry + shade arrays. compute-wall-shades
-        ;; CREATES them fresh and returns them (PHP arrays are passed
-        ;; by value so a mutating helper can't mutate the caller's
-        ;; buffers — we let the helper own the allocation + return).
-        {tops              :tops
-         bots              :bots
-         shades-normal     :normal
-         shades-top-edge   :top-edge
-         shades-bot-edge   :bot-edge
-         shades-top-shadow :top-shadow
-         shades-bot-shadow :bot-shadow
-         shades-tex-u      :tex-u
-         shades-tex-level  :tex-level
-         shades-tex-px     :tex-px
-         shades-tex-sz     :tex-sz
-         shades-wall-h     :wall-h}
-        (compute-wall-shades svw svh haze-shift
-                             {:dists dists :hits hits :sides sides :wallxs wallxs
-                              :hxs hxs :hys hys}
-                             {:stbl stbl :ctbl ctbl
-                              :wall-mips (get themed-wall-mips theme wall-tex-mips)
-                              :linux-console? linux-console?
-                              :door-shade-now door-shade-now
-                              :door-code-now  door-code-now
-                              ;; Steady door brightness (calm 3D view): the
-                              ;; door always rides the fog +3 levels brighter,
-                              ;; no sin-wave swap between boosted and base.
-                              :door-tex-boost 3
-                              :boss-door-shade-now boss-door-shade-now
-                              :boss-door-code-now  boss-door-code-now
-                              :boss-unlocked?      boss-unlocked?
-                              :sky-code-grad         sky-code-gradient
-                              :floor-code-grad       floor-code-gradient
-                              :blood-sky-code-grad   blood-sky-code-gradient
-                              :blood-floor-code-grad blood-floor-code-gradient}
-                             blood-cols
-                             scene-pd
-                             pitch-offset
-                             light-grid
-                             gw
-                             texmip?
-                             wall-subrows)
-        ;; Enemy sprite zone boundaries (head/body/legs). For each
-        ;; column carrying an enemy:
-        ;;   row in [tops, mids)   -> head
-        ;;   row in [mids, lowers) -> body
-        ;;   row in [lowers, bots) -> legs
-        mids                               (buf-mk)
-        lowers                             (buf-mk)
-        emask                              (buf-mk)
-        ;; Per-column enemy shade strings. Each enemy projection
-        ;; computes faded variants of head/body/legs based on its
-        ;; distance and writes them into these arrays for the
-        ;; columns it covers.
-        eheads                             (buf-mk)
-        ebodys                             (buf-mk)
-        elegss                             (buf-mk)
-        ;; Per-column nearest-enemy distance. Set when the enemy paints
-        ;; a column (only if the enemy is in front of the wall there).
-        ;; Pickups read it to occlude themselves behind enemies the same
-        ;; way `dists` occludes them behind walls.
-        edists                             (buf-mk)
-        ;; Per-column billboard sprite buffers. Only written when
-        ;; sprites-enabled? AND the enemy type resolves to a
-        ;; baked sprite. The zone pass populates these INSTEAD of
-        ;; tops/bots/eheads/ebodys/elegss so the wall extent is
-        ;; preserved behind transparent pixels.
-        ;;   e-stop  : billboard top screen row (drives sprite-y)
-        ;;   e-sbot  : billboard bottom screen row (exclusive)
-        ;;   e-sx    : sprite x for this column (precomputed, see sprite-col-x)
-        ;;   e-spx   : sprite `:px` php-array ref
-        ;;   e-sw    : sprite native width
-        ;;   e-sh    : sprite native height
-        ;;   e-fade  : per-enemy `sprite-fade` level (distance fog +
-        ;;             wound tint), shared by every covered column
-        e-stop                             (buf-mk)
-        e-sbot                             (buf-mk)
-        e-sx                               (buf-mk)
-        e-sxr                              (buf-mk)
-        e-spx                              (buf-mk)
-        e-sw                               (buf-mk)
-        e-sh                               (buf-mk)
-        e-fade                             (buf-mk)
-        ;; Resolved once per frame — avoids per-column getenv overhead.
-        sprites-on                         (sprites-enabled?)
-        blood-paint                        (buf-mk)
-        ;; Project + depth-sort enemies once: the zone pass paints them
-        ;; back-to-front, then a second pass grounds the shadows reading
-        ;; the completed `edists` (see below).
-        ;; Enemy projection always runs at the FULL width (full-FOV
-        ;; column mapping); the zone passes halve cols/widths into scene
-        ;; cells in pixel-doubled mode so sprites keep their on-screen
-        ;; size and position.
-        enemy-projs                        (collect-enemy-projs (:enemies world) (:player world) vw)
-        ;; Steady-bright minimap door glyph, matching the now-steady 3D
-        ;; door shade so the exit catches the eye both in first-person
-        ;; and on the overhead map (calmer 3D view: no blink).
-        mini-door                          minimap-door-pulse
-        mrows                              (if (:show-map world)
-                                             (minimap-rows world mini-door map-step)
-                                             (buf-mk))
-        ;; Content rows that fit below the top border + edge margin
-        ;; without overrunning the 3D viewport; the bottom border sits
-        ;; one row past them.
-        visible-mh                         (if (:show-map world)
-                                             (php/min (php/count mrows)
-                                                      (php/max 0 (php/- vh map-row)))
-                                             0)
-        map-shown?                         (php/> visible-mh 0)
-        ;; Framed-panel skip RECTANGLE in 0-indexed scene-row/col terms.
-        ;; The inner row loop emits flat sky for every cell the panel will
-        ;; overdraw (box border + content), so the blit is the only writer
-        ;; there — a chain of aget + cond per cell saved in the overlay
-        ;; region. Outside the rectangle (including the top + right edge
-        ;; margins) the real 3D scene renders. When the map is hidden the
-        ;; bounds collapse to sentinels that never match.
-        mini-col0                          (if map-shown? (php/max 0 (php/- map-col 2)) vw)
-        mini-row-lo                        (if map-shown? (php/max 0 (php/- map-row 2)) vh)
-        mini-row-hi                        (if map-shown? (php/- (php/+ map-row visible-mh) 1) -1)]
-    (doseq [proj enemy-projs]
-      (let [col (if px2? (php/intdiv (:col proj) 2) (:col proj))
-            hw  (if px2? (php/max 1 (php/intdiv (:half-width proj) 2)) (:half-width proj))
-            d   (:dist proj)
-            dmg (or (:damage-ratio proj) 0.0)
-            sc  (or (:scale proj) 1.0)]
-        (let [;; `sc` scales the sprite vertically in lockstep with
-                   ;; :half-width so bosses (cyber, sc=2.0) stay
-                   ;; proportional instead of stretching wide-but-flat.
-              h         (php/min svh (php/intval (php/* sc
-                                                        (php// scene-pd
-                                                               (php/* (php/max 0.5 d) char-aspect)))))
-                   ;; Freedoom billboard sprite for this enemy (nil when
-                   ;; sprites are off or the type has none -> glyph path).
-                   ;; Mip-aware: far enemies sample a pre-filtered half /
-                   ;; quarter res level matched to the billboard's
-                   ;; on-screen sub-row count (2 per cell) instead of
-                   ;; point-skipping native texels.
-              ;; Attack pose while the monster is mid-windup (#463):
-              ;; `:state` already rides on the projection for the #457
-              ;; telegraph, so the pose costs one keyword compare.
-              spr       (when sprites-on
-                          (sprite-for-type-lod (:type proj)
-                                               (php/max 1 (php/* 2 h))
-                                               (if (= :attacking (:state proj))
-                                                 :attack
-                                                 nil)))
-              sw        (when spr (:w spr))
-              sh        (when spr (:h spr))
-              spx       (when spr (:px spr))
-                   ;; Box width from the sprite's NATIVE aspect, not the
-                   ;; glyph hitbox: half-width = round(h * sw / sh), since
-                   ;; a terminal cell is ~2:1 tall and a half-block packs
-                   ;; two sprite rows per cell. Keeps the monster
-                   ;; undistorted (the glyph hitbox is far too narrow and
-                   ;; squished the sprite). Glyph mode keeps hw unscaled.
-              ehw       (if spr
-                          (php/max 1 (php/intval (php/round (php// (php/* h sw) sh))))
-                          hw)
-              c-from    (php/max 0 (php/- col ehw))
-              c-to      (php/min (php/- svw 1) (php/+ col ehw))
-                   ;; Distance-fade factor: 0 at the player's feet,
-                   ;; ~0.65 at max-depth. Squared curve keeps things
-                   ;; saturated up close; cap at 0.65 (not 0.85) so a
-                   ;; monster at max range stays 35% lit and readable
-                   ;; against the dark wall rather than merging into it.
-              dist-fade (php/min 0.65
-                                 (php/* (php// d max-depth)
-                                        (php// d max-depth)))
-                   ;; Wound tint: combine distance fade with the per-
-                   ;; enemy damage ratio so wounded sprites read as
-                   ;; darker/dirtier even up close. Multiplier kept
-                   ;; modest (0.35) so a fully-wounded cyberdemon at
-                   ;; mid-range still reads distinct from a healthy
-                   ;; one far away. Capped at 0.65 so a near-dead
-                   ;; enemy never fades to invisible.
-              body-fade (php/min 0.65 (php/+ dist-fade (php/* dmg 0.35)))
-                   ;; sprite-fade level for the whole billboard: half-
-                   ;; strength fog vs walls (see sprite-fade-index) so a
-                   ;; monster at max depth sits at fog level ~16 (30%
-                   ;; darkening) rather than level 8 (65%), keeping its
-                   ;; shading bands visible against dark stone.
-              sfade     (php/aget sprite-fade (sprite-fade-index body-fade))]
-          ;; #297: anchor the billboard by its FEET on the projected floor,
-          ;; then draw the body UPWARD by `h`. Enemies stand on flat ground,
-          ;; so the feet land at `svh/2 + 0.5*wall-px` (plus the pitch/bob
-          ;; shear `pr`). Written inline via wall-px so the ^:pure
-          ;; project-height isn't inlined into a fresh per-frame closure
-          ;; here - keeps the built-file closure count at its baseline.
-          ;; `scene-pd` is halved in px2 mode, so the projection scales there.
-          (let [feet-row (php/+ (php/intval (php/round (php/+ (php// svh 2.0)
-                                                              (php/* 0.5 (wall-px scene-pd d)))))
-                                pitch-offset)
-                e-top    (php/- feet-row h)]
-            (let [e-bot         (php/+ e-top h)
-                  e-mid         (php/+ e-top (php/intdiv h 3))
-                  e-lower       (php/+ e-top (php/intdiv (php/* h 2) 3))
-                       ;; Per-enemy catalog lookup — mixed-monster rooms
-                       ;; (boss + minions) pick the right palette per
-                       ;; sprite, single-type rooms hit the same kw on
-                       ;; every iteration so the cost is one map get.
-                  visuals       (visuals-for-type (:type proj) stats)
-                  head-code     (get visuals :head-code)
-                  body-code     (get visuals :body-code)
-                  legs-code     (get visuals :legs-code)
-                  body-glyph-fg (get visuals :body-glyph-fg)
-                  body-glyph    (if (php/< face-phase 0.0)
-                                  (get visuals :body-glyph)
-                                  (or (get visuals :body-glyph-alt)
-                                      (get visuals :body-glyph)))
-                       ;; Faded shade strings for this enemy at its
-                       ;; current distance. Computed ONCE per enemy
-                       ;; and assigned to every column it covers.
-                  fhead         (cond
-                                  (and head-code (php/< d aggro-distance))
-                                  (enemy-aggro-head-string head-code)
-                                  head-code
-                                  (enemy-shade-string head-code dist-fade)
-                                  :else
-                                  ehead)
-                  fbody         (cond
-                                  (and body-code body-glyph body-glyph-fg)
-                                  (enemy-textured-shade-string body-code body-fade body-glyph body-glyph-fg)
-                                  body-code
-                                  (enemy-shade-string body-code body-fade)
-                                  :else
-                                  ebody)
-                  flegs         (if legs-code (enemy-shade-string legs-code dist-fade) elegs)]
-              (loop [c c-from]
-                (when (php/<= c c-to)
-                  (when (php/< d (buf-get dists c))
-                    ;; The sprite is gated against the full-height wall
-                    ;; (`dists`, above); enemies stand on flat ground, so the
-                    ;; window is the full box [e-top, e-bot).
-                    (do
-                      (if spr
-                               ;; Sprite path: stash the billboard box
-                               ;; (e-stop/e-sbot drive the sprite-y sampling).
-                               ;; Wall tops/bots stay untouched so transparent
-                               ;; pixels show the wall behind.
-                        (do
-                          (buf-set e-stop c e-top)
-                          (buf-set e-sbot c e-bot)
-                          (buf-set e-sx c (sprite-col-x sw col ehw c))
-                          (buf-set e-sxr c (sprite-subcol-x sw col ehw c))
-                          (buf-set e-spx c spx)
-                          (buf-set e-sw c sw)
-                          (buf-set e-sh c sh)
-                          (buf-set e-fade c sfade)
-                          (buf-set emask c true))
-                        (do
-                          (buf-set tops c e-top)
-                          (buf-set bots c e-bot)
-                          (buf-set mids c e-mid)
-                          (buf-set lowers c e-lower)
-                                   ;; Cyberdemon: carve a boss silhouette out of
-                                   ;; the rectangle so the form reads as helmet +
-                                   ;; arms + 2 legs instead of a giant imp brick.
-                          (let [[ph pb pl] (if (and (php/=== (:type proj) :cyber)
-                                                    body-code)
-                                             (boss-col-paint
-                                              (php// (php/abs (php/- c col))
-                                                     (php/max 1 hw))
-                                              fhead fbody flegs body-code body-fade
-                                              (buf-get shades-normal c))
-                                             [fhead fbody flegs])]
-                            (buf-set eheads c ph)
-                            (buf-set ebodys c pb)
-                            (buf-set elegss c pl))
-                          (buf-set emask c true)))
-                               ;; Track nearest enemy distance for this col so
-                               ;; pickups behind it occlude properly. Multiple
-                               ;; enemies on the same col → keep the closest.
-                               ;; The shadow pass below also reads this to keep
-                               ;; only the front enemy's grounding shadow.
-                      (let [prev (buf-get edists c)]
-                        (when (or (php/=== prev nil) (php/< d prev))
-                          (buf-set edists c d)))))
-                  (recur (php/+ c 1)))))))))
-    ;; Grounding shadows, second pass. The shadow goes into blood-paint
-    ;; (top-priority overlay), so it can't be painted inline during the
-    ;; back-to-front zone pass: a FAR enemy's shadow row would sit over a
-    ;; NEAR enemy's body (which lives in the lower-priority enemy-zone
-    ;; layer) and bleed through. Deferring until `edists` holds the
-    ;; nearest dist per column lets us drop a shadow cell only for the
-    ;; column's front-most enemy (d <= edists[c]); farther enemies skip
-    ;; it. Still wall-gated (d < dists[c]). (issue #86)
-    ;; Glyph-mode only: the Freedoom billboards carry their own grounded
-    ;; silhouette, so a painted shadow under them just muddies the sprite.
-    (when (not sprites-on)
-      (doseq [proj enemy-projs]
-        (let [col    (if px2? (php/intdiv (:col proj) 2) (:col proj))
-              hw     (if px2? (php/max 1 (php/intdiv (:half-width proj) 2)) (:half-width proj))
-              d      (:dist proj)
-              ;; #297: the shadow sits on the SAME flat z=0 feet row the zone
-              ;; pass anchors the sprite to, so shadow + feet track together.
-              e-bot  (php/+ (php/intval (php/round (php/+ (php// svh 2.0)
-                                                          (php/* 0.5 (wall-px scene-pd d)))))
-                            pitch-offset)
-              c-from (php/max 0 (php/- col hw))
-              c-to   (php/min (php/- svw 1) (php/+ col hw))]
-          (when (php/< e-bot svh)
-            (loop [c c-from]
-              (when (php/<= c c-to)
-                (when (enemy-front-visible-at? d c dists edists)
-                  (buf-set blood-paint
-                           (php/+ (php/* e-bot svw) c)
-                           sprite-shadow))
-                (recur (php/+ c 1))))))))
-    ;; Chain the fx + pickup painters: each one takes the current
-    ;; blood-paint, returns a new buffer (PHP arrays pass by value, so
-    ;; the helper owns the allocation). Rename per step to keep phel
-    ;; lint happy about shadowed-binding without losing the chain.
-    ;; Threading (->) would be cleaner but trips arity-mismatch lint.
-    (let [bp-fx               (paint-blood-fx-into blood-paint stats world dists svw svh scene-pd)
-          bp-hearts           (paint-pickups-into  bp-fx (or (:hearts world) [])
-                                                   (:player world) dists edists svw svh scene-pd
-                                                   heart-shade-now heart-glyph-now :heart)
-          bp-armors           (paint-pickups-into  bp-hearts (or (:armors world) [])
-                                                   (:player world) dists edists svw svh scene-pd
-                                                   armor-shade-now armor-glyph-now :armor)
-          bp-shards           (paint-pickups-into  bp-armors (or (:armor-shards world) [])
-                                                   (:player world) dists edists svw svh scene-pd
-                                                   armor-shard-shade-now armor-shard-glyph-now :armor-shard)
-          bp-ammos            (paint-pickups-into  bp-shards (or (:ammo-boxes world) [])
-                                                   (:player world) dists edists svw svh scene-pd
-                                                   ammo-shade-now ammo-glyph-now :ammo)
-          bp-bers             (paint-pickups-into  bp-ammos (or (:berserks world) [])
-                                                   (:player world) dists edists svw svh scene-pd
-                                                   berserk-shade-now berserk-glyph-now :berserk)
-          bp-inv              (paint-pickups-into  bp-bers (or (:invulns world) [])
-                                                   (:player world) dists edists svw svh scene-pd
-                                                   invuln-shade-now invuln-glyph-now :invuln)
-          bp-soul             (paint-pickups-into  bp-inv (or (:soulspheres world) [])
-                                                   (:player world) dists edists svw svh scene-pd
-                                                   soulsphere-shade-now soulsphere-glyph-now :soulsphere)
-          bp-pack             (paint-pickups-into  bp-soul (or (:backpacks world) [])
-                                                   (:player world) dists edists svw svh scene-pd
-                                                   backpack-shade-now backpack-glyph-now :backpack)
-          keycards            (or (:keycards world) [])
-          weapon-pickups      (or (:weapon-pickups world) [])
-          bp-kb               (if (seq keycards) (paint-pickups-into  bp-pack
-                                                                      (filterv (fn [k] (php/=== (:colour k) :blue))
-                                                                               keycards)
-                                                                      (:player world) dists edists svw svh scene-pd
-                                                                      keycard-blue-shade-now keycard-blue-glyph-now :keycard-blue) bp-pack)
-          bp-kr               (if (seq keycards) (paint-pickups-into  bp-kb
-                                                                      (filterv (fn [k] (php/=== (:colour k) :red))
-                                                                               keycards)
-                                                                      (:player world) dists edists svw svh scene-pd
-                                                                      keycard-red-shade-now keycard-red-glyph-now :keycard-red) bp-kb)
-          bp-ky               (if (seq keycards) (paint-pickups-into  bp-kr
-                                                                      (filterv (fn [k] (php/=== (:colour k) :yellow))
-                                                                               keycards)
-                                                                      (:player world) dists edists svw svh scene-pd
-                                                                      keycard-yellow-shade-now keycard-yellow-glyph-now :keycard-yellow) bp-kr)
-          bp-ws               (if (seq weapon-pickups) (paint-pickups-into  bp-ky
-                                                                            (filterv (fn [w] (php/=== (:weapon w) :shotgun))
-                                                                                     weapon-pickups)
-                                                                            (:player world) dists edists svw svh scene-pd
-                                                                            shotgun-pickup-shade-now shotgun-pickup-glyph-now :shotgun) bp-ky)
-          bp-wc               (if (seq weapon-pickups) (paint-pickups-into  bp-ws
-                                                                            (filterv (fn [w] (php/=== (:weapon w) :chaingun))
-                                                                                     weapon-pickups)
-                                                                            (:player world) dists edists svw svh scene-pd
-                                                                            chaingun-pickup-shade-now chaingun-pickup-glyph-now :chaingun) bp-ws)
-          bp-wb               (if (seq weapon-pickups) (paint-pickups-into  bp-wc
-                                                                            (filterv (fn [w] (php/=== (:weapon w) :bfg))
-                                                                                     weapon-pickups)
-                                                                            (:player world) dists edists svw svh scene-pd
-                                                                            bfg-pickup-shade-now bfg-pickup-glyph-now :bfg) bp-wc)
-          bp-wi               (if (seq weapon-pickups) (paint-pickups-into  bp-wb
-                                                                            (filterv (fn [w] (php/=== (:weapon w) :incinerator))
-                                                                                     weapon-pickups)
-                                                                            (:player world) dists edists svw svh scene-pd
-                                                                            incinerator-pickup-shade-now incinerator-pickup-glyph-now :incinerator) bp-wb)
-          bp-wr               (if (seq weapon-pickups) (paint-pickups-into  bp-wi
-                                                                            (filterv (fn [w] (php/=== (:weapon w) :rocket))
-                                                                                     weapon-pickups)
-                                                                            (:player world) dists edists svw svh scene-pd
-                                                                            rocket-pickup-shade-now rocket-pickup-glyph-now :rocket) bp-wi)
-          ;; Fireballs paint last into the overlay so an incoming bolt
-          ;; sits on top of every pickup glow it crosses.
-          bp-proj             (paint-projectiles-into bp-wr (or (:projectiles world) [])
-                                                      (:player world) dists edists svw svh scene-pd)
-          ;; Player BFG ball / rocket tracers fly on top of everything.
-          bp-trc              (paint-tracers-into bp-proj (or (:shot-tracers world) [])
-                                                  (:player world) dists edists svw svh scene-pd)
-          parts               (buf-mk)
-          ;; Crosshair centre cell, captured live from the row loop (1-slot
-          ;; php-array). The reticle paints its `+` on the REAL rendered
-          ;; cell under it (wall texture / floor / sky / sprite), so its BG
-          ;; always matches the surroundings - no recomputed flat-shade
-          ;; mismatch that read as a fake light box on textured walls.
-          cap-col             (php/intdiv vw 2)
-          cap-row             (php/+ (php/intdiv vh 2)
-                                     (if (php/> (or (get stats :fire-anim) 0.0) 0.0) -1 0))
-          center-cap          (php/array)
-          ;; Scene-space capture coords: in pixel-doubled mode the centre
-          ;; terminal cell maps to internal cell (cap-row/2, cap-col/2);
-          ;; the row/col parity picks which quadrant of the 2×2 block.
-          cap-sr              (php/intdiv cap-row px-sc)
-          cap-scl             (php/intdiv cap-col px-sc)
-          cap-bot?            (and px2? (php/=== 1 (php/% cap-row 2)))
-          cap-right?          (and px2? (php/=== 1 (php/% cap-col 2)))
-          ;; Minimap skip region in scene cells (the blit itself stays at
-          ;; full terminal coordinates).
-          mini-scol0          (php/intdiv mini-col0 px-sc)
-          mini-srow-lo        (php/intdiv mini-row-lo px-sc)
-          mini-srow-hi        (php/intdiv mini-row-hi px-sc)
-          ;; Full-resolution floor gradient for the weapon-sprite painter
-          ;; (it paints at terminal coordinates; the scene gradient is
-          ;; half-res in pixel-doubled mode).
-          floor-gradient-full (if px2?
-                                (floor-gradient-full-for vh floor-base linux-console?)
-                                floor-gradient)
-          ;; SUB-row wall bounds for BOTH emitters (half a terminal row
-          ;; of precision: 4 sub-rows per 2-terminal-row scene cell in
-          ;; pixel-doubled mode, 2 per cell at full detail). Textured
-          ;; seam cells mix sky / wall / floor codes at these bounds, so
-          ;; the receding wall silhouette steps in half-row increments
-          ;; instead of whole cells (the "square staircase" look). At
-          ;; full detail the mixer needs the ▀ sub-pixel cells, so the
-          ;; mix flag is gated on subpixel? there (px2 always mixes).
-          wsub                (build-wall-sub-bounds dists shades-tex-level emask tops bots
-                                                     sprites-on
-                                                     (if px2? tex-on? (if subpixel? tex-on? false))
-                                                     svw svh scene-pd
-                                                     (if px2? 4 2)
-                                                     pitch-offset)
-          wsub-top            (php/aget wsub 0)
-          wsub-bot            (php/aget wsub 1)
-          wsub-mix            (php/aget wsub 2)
-          wsub-skylim         (php/aget wsub 3)
-          wsub-floorfrom      (php/aget wsub 4)
-          ;; Floor texel code at one screen SUB-row for column `col` —
-          ;; the seam-cell mixer calls this only for the few sub-rows that
-          ;; fall below a wall bottom inside a boundary cell.
-          floor-code-at       (fn [^int sub ^int col]
-                                (let [dp  (php/aget floor-dperp-sub sub)
-                                      fx  (php/+ pfx (php/* dp (buf-get floordxs col)))
-                                      fy  (php/+ pfy (php/* dp (buf-get floordys col)))
-                                      ;; Same level the row's own floor
-                                      ;; samples use (#462), so a seam
-                                      ;; cell never mixes a filtered floor
-                                      ;; against an unfiltered neighbour.
-                                      fsz (floor-mip-size texmip? dp)]
-                                  (php/aget (php/aget tex-fade-table (php/aget floor-level-sub sub))
-                                            (php/aget (get floor-tex-mips fsz)
-                                                      (php/+ (php/* (php/intval (php/* (php/- fy (php/floor fy)) fsz)) fsz)
-                                                             (php/intval (php/* (php/- fx (php/floor fx)) fsz)))))))
-          ;; frame-constant: floor-tex-on? does not change within a frame,
-          ;; so floor-flat? is hoisted here out of both per-row let bindings
-          ;; (px1 dotimes row + px2 dotimes r2) to avoid recomputing it vh
-          ;; (or svh) times per frame. Byte-identical output guaranteed.
-          floor-flat?         (if floor-tex-on? false true)
-          ;; Pin the referred frame-math globals as frame-level locals so
-          ;; inner references resolve to a PHP local variable instead of a
-          ;; Phel::getDefinition() call (two array lookups + singleton probe)
-          ;; every time they appear in per-row or per-cell code. tex-fade-table
-          ;; is the hottest: 4 reads per row in px2 + 2-3 reads per wall cell
-          ;; in px1. Byte-identical output guaranteed (same value, cached early).
-          tex-fade-table      tex-fade-table
-          bg-cell-cache       bg-cell-cache
-          seam-darken-16      seam-darken-16
-          seam-darken-8       seam-darken-8
-          seam-darken-5       seam-darken-5
-          ;; Truecolor floor (px1 only): swap the fog LUT + the ▀ builder
-          ;; for their 24-bit twins. OFF -> these are the plain 256 globals
-          ;; so the floor path stays byte-identical. px2 keeps the 256 pins
-          ;; above (truecolor + pixel-doubling is a perf contradiction).
-          ftab                (if truecolor? tex-fade-tc tex-fade-table)
-          hb                  (if truecolor? halfblock-tc halfblock)
-          ;; #350 Part B: the scene emitters are lifted into module-level
-          ;; defn-s (emit-scene-px2 / emit-scene-px1). PHP arrays pass by
-          ;; value across fn boundaries (see docs/performance.md), so both
-          ;; `parts` and `center-cap` must be REBOUND from the returned
-          ;; [parts center-cap] pair rather than mutated in place.
-          [parts center-cap]
-          (if px2?
-            (emit-scene-px2 parts center-cap
-                            vw vh svw svh
-                            sky-gradient sky-sub-codes floor-gradient blood-sky-gradient blood-cols linux-console?
-                            floordxs floordys pfx pfy floor-dperp-sub floor-level-sub floor-dperp floor-level
-                            tops bots shades-normal shades-top-edge shades-bot-edge shades-top-shadow shades-bot-shadow
-                            shades-tex-u shades-tex-level shades-tex-px shades-tex-sz
-                            mids lowers emask eheads ebodys elegss
-                            e-stop e-sbot e-sx e-sxr e-spx e-sw e-sh e-fade
-                            sprites-on bp-trc
-                            wsub-top wsub-bot wsub-mix wsub-skylim wsub-floorfrom
-                            floor-flat? texmip? tex-fade-table bg-cell-cache
-                            floor-code-at seam-darken-16 seam-darken-8 seam-darken-5
-                            hits cap-sr cap-scl cap-bot? cap-right?
-                            mini-scol0 mini-srow-lo mini-srow-hi)
-            (emit-scene-px1 parts center-cap
-                            vw vh
-                            sky-gradient sky-sub-codes floor-gradient blood-sky-gradient blood-cols
-                            floordxs floordys pfx pfy floor-dperp-sub floor-level-sub
-                            tops bots shades-normal shades-top-edge shades-bot-edge shades-top-shadow shades-bot-shadow
-                            shades-tex-u shades-tex-level shades-tex-px shades-tex-sz shades-wall-h
-                            mids lowers emask eheads ebodys elegss
-                            e-stop e-sbot e-sx e-sxr e-spx e-sw e-sh e-fade
-                            sprites-on bp-trc
-                            wsub-top wsub-bot wsub-mix wsub-skylim wsub-floorfrom
-                            floor-flat? texmip? tex-fade-table bg-cell-cache
-                            sky-hb tex-on? subpixel? quad? flat-walltex?
-                            floor-dperp floor-level
-                            mini-col0 mini-row-lo mini-row-hi
-                            cap-col cap-row
-                            floor-code-at seam-darken-16 seam-darken-8 seam-darken-5 ftab hb))]
-      (when (get stats :debug?)
-        (buf-push parts (hud-debug-line world stats))
-        (buf-push parts "\n"))
-      (buf-push parts hud-line-str)
-      ;; Framed minimap panel: wrap the visible content rows in a box
-      ;; border (title strip) and blit it inset from the top + right edges.
-      ;; The box top/left sit one cell up-left of the content origin; the
-      ;; skip rectangle above reserved exactly these cells.
-      (when (php/> visible-mh 0)
-        (let [content (buf-mk)]
-          (dotimes [i visible-mh] (buf-push content (buf-get mrows i)))
-          (let [panel (minimap-frame content map-mw "MAP")
-                ftop  (php/- map-row 1)
-                fleft (php/- map-col 1)]
-            (dotimes [j (php/count panel)]
-              (buf-push parts (str "\e[" (php/+ ftop j) ";" fleft "H" (buf-get panel j)))))))
-      ;; Overlay chain: each helper returns the parts buffer because
-      ;; PHP arrays pass by value across fn boundaries. Rebind every
-      ;; step so the pushed escapes actually accumulate.
-      ;;
-      ;; Reticle scene column (#324): the cell whose BG the `+` paints on, so
-      ;; the crosshair sits on the real cell colour (wall texture, floor, sky,
-      ;; sprite, blood) rather than the terminal default. `:aim-col` maps to a
-      ;; scene column by the pixel-double scale; absent (mouse off) it is the
-      ;; scene centre, where the row loop's live `center-cap` capture is reused
-      ;; verbatim. Off-centre falls back to that column's flat wall shade -
-      ;; center-cap is only captured at the centre. Reusing the capture beats
-      ;; re-deriving the colour: a second priority chain drifts, and the flat
-      ;; wall shade mismatches the textured wall as a fake light box.
-      (let [aim-col     (get stats :aim-col)
-            c-col       (if (php/=== nil aim-col)
-                          (php/intdiv svw 2)
-                          (php/max 0 (php/min (php/- svw 1) (php/intdiv aim-col px-sc))))
-            center-cell (or (when (php/=== c-col (php/intdiv svw 2)) (php/aget center-cap 0))
-                            (buf-get shades-normal c-col))
-            center-bg   (php/mb_substr center-cell 0
-                                       (php/max 0 (php/- (php/mb_strlen center-cell) 1)))
-            ;; Numbered rebinds so phel lint's shadowed-binding stays
-            ;; quiet. Threading (->) would be cleaner but trips
-            ;; arity-mismatch lint.
-            ;; Face glyph (blinking eyes) is a glyph-era tell; the
-            ;; Freedoom sprites already show a face, so skip it in sprite mode.
-            ;; At full detail svw = vw, so the zone pass's shared enemy-projs
-            ;; is exactly what this overlay needs. Pixel-doubled mode
-            ;; re-projects at svw AND with the scene numerator (#477): the
-            ;; px2 scene casts and places sprite bodies at scene-pd, so a
-            ;; full-pd bundle put an off-centre face at roughly twice its
-            ;; real horizontal offset - and the overlay's depth gate then
-            ;; read dists/edists at that drifted column, so a face could
-            ;; leak past a wall or vanish behind one that was not there.
-            p1          (if sprites-on parts
-                            (paint-face-overlay parts
-                                                (if px2?
-                                                  (collect-enemy-projs-pd scene-pd (:enemies world) (:player world) svw)
-                                                  enemy-projs)
-                                                stats svw svh dists edists face-phase px-sc pitch-offset))
-            p1a         (if (:checkpoint? world)
-                          (paint-checkpoint-arch p1 world vw vh dists edists px-sc pr-full
-                                                 mini-col0 mini-row-lo mini-row-hi)
-                          p1)
-            p1b         (paint-fortress-clues p1a world vw vh dists edists px-sc pr-full
-                                              mini-col0 mini-row-lo mini-row-hi)
-            p4          (paint-crosshair          p1b stats vw vh center-bg)
-            p6          (paint-blood-drops        p4 stats vw vh)
-            p8          (paint-heartbeat-vignette p6 stats vw vh)
-            p9          (paint-hit-vignette       p8 stats bloody? vw vh)
-            p9b         (paint-berserk-tint       p9 t stats vw vh)
-            p10         (paint-heat-bar           p9b t stats vw vh)
-            p11         (paint-kill-streak        p10 stats map-col map-row visible-mh)
-            p12         (paint-compass            p11 world vw)
-            p13         (paint-rear-warning       p12 t stats vw)
-            p14         (paint-low-ammo           p13 t stats vw)
-            ;; Clipped at the minimap's left margin like the message
-            ;; line: the panel starts at that column on row 2 as well.
-            p15         (paint-game-info          p14 stats
-                                                  (if (php/> visible-mh 0)
-                                                    (php/max 1 (php/- map-col 2))
-                                                    vw))
-            p15b        (paint-berserk-badge      p15 t stats vw)
-            p15c        (paint-invuln-badge       p15b t stats vw)
-            p16         (paint-hearts-hud         p15c t stats bloody?)
-            ;; `:hide-weapon?` skips the gun sprite (nothing in hand).
-            p17         (if (:hide-weapon? world)
-                          p16
-                          (paint-weapon-hud p16 stats vw vh floor-gradient-full))
-            p18         (paint-empty-click        p17 stats vw vh)
-            p19         (paint-reload-reminder    p18 stats vw vh)
-            p19b        (paint-locked-bump        p19 stats vw vh)
-            ;; Shared enemy-projs: both are projected at the full `vw`, so
-            ;; this is a pure filter over already-computed data.
-            p19c        (paint-enemy-hp-flashes   p19b enemy-projs vw vh pr-full)
-            ;; Same scene-space contract as the face overlay: depth-gated
-            ;; by dists/edists so a windup behind a wall stays hidden, and
-            ;; px2 re-projects at svw like the face glyph does.
-            ;; px2 projects with the SCENE numerator, not the full one:
-            ;; the scene casts at scene-pd, so a full-pd bundle at svw
-            ;; would drift an off-centre mark (and sample dists/edists at
-            ;; the drifted column). The face overlay above gets the same
-            ;; scene-pd bundle in px2 (#477).
-            p19c2       (paint-attack-telegraphs  p19c
-                                                  (if px2?
-                                                    (collect-enemy-projs-pd scene-pd (:enemies world) (:player world) svw)
-                                                    enemy-projs)
-                                                  stats svw svh dists edists px-sc pitch-offset)
-            ;; Clipped at the minimap's left margin: the panel's content
-            ;; starts on row 3 too, and this pass paints after it.
-            p19d        (paint-message           p19c2 stats
-                                                 (if (php/> visible-mh 0)
-                                                   (php/max 1 (php/- map-col 2))
-                                                   vw)
-                                                 vh)
-            p19e        (paint-hint-strip         p19d stats vw vh)
-            p20         (paint-save-flash         p19e stats vw vh)
-            p20a        (paint-reload-ready       p20 stats vw vh)
-            p20b        (paint-intro-splash       p20a stats vw vh)]
-        ;; Pause (P) IS the settings page: freezing the game and the
-        ;; options live in one overlay so there's only one layer to
-        ;; learn. The H info panel can still sit on top of it (player
-        ;; paused, then pressed H); it paints last so it wins.
-        (when (and (get stats :paused) (not (get stats :help?)))
-          ;; Pause menu (#203): the top-level menu is the default pause
-          ;; screen; Settings drops into the options sub-page.
-          (if (= (get stats :pause-screen) :settings)
-            (buf-push p20b (settings-menu-string vw vh
-                                                 (get stats :settings)
-                                                 (get stats :settings-cursor)
-                                                 "↑↓ws move  ←→ad change  enter/space back"))
-            (buf-push p20b (pause-menu-string vw vh (get stats :pause-cursor)
-                                              (get stats :pause-confirm)))))
-        (when (get stats :help?)
-          (buf-push p20b (help-menu-string vw vh stats)))
-        (php/implode "" p20b)))))
+        projs                                           (collect-enemy-projs (:enemies world) (:player world) vw)
+        mrows                                           (if (:show-map world) (minimap-rows world minimap-door-pulse map-step) (php/array))
+        map-rows                                        (php/max 0 (php/min (php/count mrows) (php/- vh map-row)))
+        ;; 0-based cells the minimap panel covers, border included. It reaches
+        ;; the right edge, so the scene rows simply stop at its left.
+        panel                                           (if (php/> map-rows 0)
+                                                          {:left   (php/max 0 (php/- map-col 2))
+                                                           :top    (php/max 0 (php/- map-row 2))
+                                                           :bottom (php/- (php/+ map-row map-rows) 1)}
+                                                          {:left vw :top vh :bottom -1})
+        scene                                           (paint-scene world stats projs (frame-options stats) vw vh panel)
+        parts                                           (php/array (:ansi scene))]
+    (when (:debug? stats)
+      (php/apush parts (hud-debug-line world stats))
+      (php/apush parts "\n"))
+    (php/apush parts hud-line-str)
+    ;; After the footer, which prints wherever the scene left the cursor.
+    (when (php/> (php/count (:layer scene)) 0)
+      (emit-layer! parts (:layer scene) vw))
+    (php/implode ""
+                 (-> (if (php/> map-rows 0) (blit-minimap parts mrows map-rows map-col map-row map-mw) parts)
+                     (paint-overlays world stats scene projs vw vh map-col map-row map-rows panel)))))
+
 ;; =====================================================================
 ;; § IO entry points
 ;; =====================================================================
-
-;; --- DO NOT swap `print` / `println` for `php/fwrite` in render! ---
-;; `php/fwrite($fh, $s)` returns the byte count actually written,
-;; which can be `< strlen($s)` on partial writes (kernel terminal
-;; buffer full, or EINTR from a signal under pcntl_async_signals).
-;; The renderer doesn't loop on partial writes; result is silently
-;; truncated frames (only the first slice paints). PHP's `print` /
-;; `echo` already loop internally via the output handler, so they're
-;; the safe primitive here. See PR #54 black-screen incident.
 
 (defn clear-screen
   "ANSI clear + cursor home."
@@ -2564,46 +307,40 @@
   (print "\e[2J\e[H"))
 
 (defn- pain-flash-frame
-  "Full-screen dark-red wash, one frame. Painted on impact so the player
-   sees a brief jolt before the red i-frame palette swap kicks in.
-
-   Red, not white (#465). Doom's pain language is red, the white wash was
-   the last full-screen strobe left in the calm 3D view, and at the ~1Hz
-   an enemy can land hits it blanked the attacker for two frames at
-   exactly the moment the player needed to see where the damage came
-   from. Same duration; only the colour changed."
-  [cols rows]
-  (let [parts (buf-mk)
-        line  (str "\e[48;5;124m" (php/str_repeat " " cols))]
-    (buf-push parts "\e[H")
+  ;; One dark-red frame on impact, a jolt before the red damage band. Red, not
+  ;; white (#465): a white strobe hid the attacker when it mattered most.
+  [^int cols ^int rows]
+  (let [line  (php/. "\e[48;5;124m" (php/str_repeat " " cols))
+        parts (php/array "\e[H")]
     (loop [r 1]
       (when (php/<= r rows)
-        (buf-push parts (str "\e[" r ";1H" line))
+        (php/apush parts (php/. "\e[" r ";1H" line))
         (recur (php/+ r 1))))
-    (buf-push parts "\e[0m")
+    (php/apush parts "\e[0m")
     (php/implode "" parts)))
 
 (defn- update-perf-snapshot!
   "Compute the perf snapshot from the just-emitted `frame-str` and the
    `total-ms` it took, then merge it into `perf-snapshot` (cast-ms was
-   already stashed by frame->string). Render-ms is whatever's left
-   after subtracting cast — the same accounting the manual sanity
-   check in issue #9 uses (`cast + render ≈ frame`)."
+   already stashed by the cast). Render-ms is whatever's left after
+   subtracting cast."
   [^string frame-str ^float total-ms]
   (let [bytes     (php/strlen frame-str)
         sgr-count (php/max 1 (php/substr_count frame-str "\e["))
-        avg-rle   (php// bytes sgr-count)
-        cast-ms   (or (get @perf-snapshot :cast-ms) 0.0)
-        render-ms (php/max 0.0 (php/- total-ms cast-ms))]
-    (swap! perf-snapshot
-           (fn [snap]
-             (assoc (or snap {})
-                    :cast-ms      cast-ms
-                    :render-ms    render-ms
-                    :bytes        bytes
-                    :avg-rle      avg-rle
-                    :php-mem      (php/memory_get_usage true)
-                    :php-mem-peak (php/memory_get_peak_usage true))))))
+        cast-ms   (or (get @perf-snapshot :cast-ms) 0.0)]
+    (swap! perf-snapshot merge
+           {:cast-ms      cast-ms
+            :render-ms    (php/max 0.0 (php/- total-ms cast-ms))
+            :bytes        bytes
+            :avg-rle      (php// bytes sgr-count)
+            :php-mem      (php/memory_get_usage true)
+            :php-mem-peak (php/memory_get_peak_usage true)})))
+
+(defn- draw-timed [world stats cols rows]
+  (let [start (php/microtime true)
+        frame (frame->string world stats cols rows)]
+    (update-perf-snapshot! frame (php/* (php/- (php/microtime true) start) 1000.0))
+    frame))
 
 (defn render!
   "Overwrite the previous frame in a synchronized terminal update.
@@ -2613,39 +350,24 @@
    while :shake-secs > 0 the cursor-home anchor is offset by up to 2 cols
    so the next frame paints a cell off, reading as a snap-shake. The
    timer is kicked by taking a hit and by firing / detonating a heavy
-   splash weapon (#414). When :debug? is set, also samples
-   microtime around `frame->string` and updates `perf-snapshot` so the
-   next frame's HUD can paint the F3 overlay; the work is gated so
-   the off path pays nothing beyond a single key read."
+   splash weapon (#414). When :debug? is set, also times the frame and
+   updates `perf-snapshot` so the next frame's HUD can paint the F3 overlay.
+
+   The frame goes out in ONE `print`. Never use `php/fwrite` here: it can stop
+   short on a full terminal buffer and nothing would send the rest (PR #54)."
   [world stats cols rows]
-  (let [shake?  (php/> (or (get stats :shake-secs) 0.0) 0.0)
-        t       (or (get stats :game-time) 0.0)
-        debug?  (get stats :debug?)
-        shake-x (if shake?
-                  (php/+ 1 (mod (php/intval (php/* t 50.0)) 3))
-                  1)
-        frame   (if (php/> (or (get stats :flash-secs) 0.0) 0.0)
-                  (pain-flash-frame cols rows)
-                  (if debug?
-                    (let [t-start  (php/microtime true)
-                          drawn    (frame->string world stats cols rows)
-                          total-ms (php/* (php/- (php/microtime true) t-start) 1000.0)]
-                      (update-perf-snapshot! drawn total-ms)
-                      drawn)
-                    (frame->string world stats cols rows)))]
-    ;; Re-assert hide-cursor every frame (#246): init-input! hides the
-    ;; terminal caret once, but a terminal can resurface it on a mode
-    ;; flip / resize / SGR-mouse-tracking enable, which would leave a
-    ;; blinking caret racing the fixed-centre crosshair (the real FPS aim
-    ;; point). Re-emitting \e[?25l per frame is one idempotent escape and
-    ;; keeps the caret reliably hidden for the whole session.
-    (try
-      (print "\e[?2026h")
-      (print "\e[?25l")
-      ;; Linux consoles lack XTSMPOINTER even when GPM supplies mouse events.
-      (when (:xterm-mouse? stats) (print "\e[>3p"))
-      (print (str "\e[1;" shake-x "H"))
-      (print frame)
-      (finally
-        (print "\e[?2026l")
-        (php/flush)))))
+  (let [t     (or (:game-time stats) 0.0)
+        left  (if (php/> (or (:shake-secs stats) 0.0) 0.0)
+                (php/+ 1 (php/% (php/intval (php/* t 50.0)) 3))
+                1)
+        frame (cond
+                (php/> (or (:flash-secs stats) 0.0) 0.0) (pain-flash-frame cols rows)
+                (:debug? stats)                          (draw-timed world stats cols rows)
+                :else                                    (frame->string world stats cols rows))]
+    ;; Hide the caret every frame (#246): a terminal can bring it back on a
+    ;; resize or mode flip, and it would blink next to the crosshair.
+    (print (php/. "\e[?2026h\e[?25l"
+                  ;; Linux consoles lack XTSMPOINTER even when GPM sends mouse events.
+                  (if (:xterm-mouse? stats) "\e[>3p" "")
+                  "\e[1;" left "H" frame "\e[?2026l"))
+    (php/flush)))

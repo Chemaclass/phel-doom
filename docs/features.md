@@ -6,10 +6,11 @@ A feature overview with links to the detailed guides.
 
 - 256-colour ANSI raycaster, full viewport, alt screen buffer with cursor-home redraw (zero scrollback).
 - Textured stone walls and a floor-cast textured floor, both distance-fogged. `PHEL_DOOM_FLAT_WALLS=1` / `PHEL_DOOM_FLAT_FLOOR=1` restore flat shading.
-- Half-block sub-pixels: `▀` cells with independent top/bottom colours double vertical resolution for about +2% CPU. The **Sub-pixel** setting (or `PHEL_DOOM_NO_SUBPIXEL=1`) turns it off.
+- 2x2 pixels per terminal cell, drawn with block glyphs. The **Quad detail** and **Sub-pixel** settings step down to 1x2 and 1x1.
+- Distant walls and floor use shrunk textures, so they do not flicker as you move (**Texture filter**).
 - Enemies, pickups, corpses and fireballs are baked Freedoom sprites. `PHEL_DOOM_NO_SPRITES=1` falls back to glyph monsters.
 - Resizing widens the FOV, clamped at 100 degrees, without zooming.
-- Full screen, ~120fps cap. Big screens (beyond 200x45 cells) that cannot hold the framerate pixel-double the scene. `--max-cols` / `--max-rows` override.
+- Full screen at any size, ~120fps cap. `--max-cols` / `--max-rows` limit the size.
 
 See [rendering.md](rendering.md), [raycaster.md](raycaster.md), [performance.md](performance.md).
 

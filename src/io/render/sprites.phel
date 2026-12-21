@@ -1,312 +1,262 @@
+;; Freedoom bitmaps standing in the scene: enemies, corpses, blood, pickups,
+;; bolts and tracers.
+;;
+;; Every one is a billboard painted straight onto the pixel canvas, farthest
+;; first, so a nearer one covers a farther one and a transparent texel shows
+;; whatever is really behind it.
 (ns phel-doom.io.render.sprites
-  (:require phel-doom.io.render.buffer :refer [buf-mk buf-set buf-get])
-  (:require phel-doom.io.render.palette :refer [kill-flash death-slump death-collapse blood-mid blood-dim fireball-shade fireball-glyph])
-  (:require phel-doom.io.render.frame-math :refer [sprite-h-pd project-enemy-pd])
-  (:require phel-doom.io.render.enemy-sprites-data :refer [projectile-sprites death-sprites blood-sprites pickup-sprites])
-  (:require phel-doom.io.render.enemy-sprite :refer [sprite-col-x sprite-subcol-x enemy-sprite-cell sprite-fade sprite-fade-index])
-  (:require phel-doom.core.engine :refer [proj-dist max-depth])
-  (:require phel-doom.core.projection :refer [pitch-rows])
-  (:require phel-doom.core.combat :refer [fx-ttl-seconds corpse-ttl-seconds]))
+  (:require phel-doom.core.combat :refer [corpse-ttl-seconds fx-ttl-seconds])
+  (:require phel-doom.core.enemy :refer [sprite-scale-for])
+  (:require phel-doom.core.engine :refer [fov-proj-dist max-depth])
+  (:require phel-doom.io.render.buffer :refer [buf-mk buf-set])
+  (:require phel-doom.io.render.enemy-sprite :refer [sprite-for-type sprite-for-type-lod sprite-type-map])
+  (:require phel-doom.io.render.enemy-sprites-data :refer [blood-sprites death-sprites pickup-sprites projectile-sprites])
+  (:require phel-doom.io.render.scene :refer [floor-line wall-rows]))
 
-;; Sprite / billboard / blood-FX painters, extracted from io/render/paint.phel
-;; (#351): item + projectile + tracer billboards, the Freedoom death/blood
-;; frames, and the per-column visibility gate. paint.phel keeps the HUD /
-;; overlay painters and calls back into sprites-enabled? for its weapon HUD.
-
-(def sprites-on?
-  "Memoised PHEL_DOOM_NO_SPRITES probe. The env can't change mid-run, so
-   resolve it once instead of calling getenv every frame. nil = not yet
-   probed."
+(def- sprites-on?
+  ;; The env cannot change mid-run, so probe it once. nil = not yet probed.
   (atom nil))
 
 (defn sprites-enabled?
-  "All Freedoom bitmaps are on by default: the weapon HUD, pickup /
-   projectile billboards, blood + death frames, and enemy billboards.
-   PHEL_DOOM_NO_SPRITES=1 forces the hand-built ASCII silhouettes and
-   glyph enemies - one flag, for an A/B compare or as a fallback."
+  "Freedoom bitmaps are on by default. PHEL_DOOM_NO_SPRITES=1 switches enemies,
+   items and the weapon to the hand-drawn text art."
   []
-  (let [cached @sprites-on?]
-    (if (nil? cached)
-      (let [on (not (php/=== "1" (php/getenv "PHEL_DOOM_NO_SPRITES")))]
-        (reset! sprites-on? on)
-        on)
-      cached)))
+  (when (nil? @sprites-on?)
+    (reset! sprites-on? (not (php/=== "1" (php/getenv "PHEL_DOOM_NO_SPRITES")))))
+  @sprites-on?)
 
-(defn- pickup-visible-at?
-  "True when something at depth `d` would be visible at screen column
-   `c` — i.e. no closer wall (dists) and no closer enemy (edists)
-   blocks the line of sight."
-  [^float d c dists edists]
-  (let [wd (buf-get dists c)
-        ed (buf-get edists c)]
-    (and (php/< d wd)
-         (or (php/=== ed nil) (php/< d ed)))))
+;; ---------------------------------------------------------------------
+;; Painting
+;; ---------------------------------------------------------------------
 
-(defn- blit-sprite-into
-  "Blit a baked sprite (`{:w :h :px}`) centred at column `col` into the
-   `buf` overlay (top-priority cell strings) over the vertical screen
-   span [`etop`, `etop`+`h`). Width follows the sprite's native aspect;
-   the wall/enemy occlusion check (depth `d`) hides a splat / corpse
-   behind a closer thing. Transparent pixels are not written (the base
-   cell shows). Returns the mutated buffer."
-  [buf sprite ^int col ^float d ^int etop ^int h ^int vw ^int vh dists edists]
-  (let [sw     (:w sprite)
-        sh     (:h sprite)
-        px     (:px sprite)
-        ehw    (php/max 1 (php/intval (php/round (php// (php/* h sw) sh))))
-        ebot   (php/+ etop h)
-        r-lo   (php/max 0 etop)
-        r-hi   (php/min vh ebot)
-        c-from (php/max 0 (php/- col ehw))
-        c-to   (php/min (php/- vw 1) (php/+ col ehw))
-        ;; Half-strength fog matching the live-enemy sprite path (see
-        ;; sprite-fade-index): blit targets (corpses, splats, pickups)
-        ;; darken ~15-30% at far range rather than the full 65% the wall
-        ;; fog applies. Close blits land on the identity level (23).
-        df     (php/min 0.65 (php/* (php// d max-depth) (php// d max-depth)))
-        fade   (php/aget sprite-fade (sprite-fade-index df))]
-    (loop [c c-from]
-      (when (php/<= c c-to)
-        (when (pickup-visible-at? d c dists edists)
-          (let [sx  (sprite-col-x sw col ehw c)
-                sxr (sprite-subcol-x sw col ehw c)]
-            (loop [r r-lo]
-              (when (php/< r r-hi)
-                (let [cell (enemy-sprite-cell px sw sh sx sxr etop ebot r fade)]
-                  (when cell (buf-set buf (php/+ (php/* r vw) c) cell)))
-                (recur (php/+ r 1))))))
-        (recur (php/+ c 1))))
-    buf))
+(defn paint-sprite!
+  "Scale a baked `{:w :h :px}` sprite onto the canvas. `cx` is its centre in
+   terminal columns, `top` its first pixel row and `tall` its height in pixel
+   rows; the width keeps the native aspect. A column whose wall in `dists` is
+   nearer than `depth` hides it. `fade` maps texel codes to pixels."
+  [^:by-ref canvas view dists sprite fade ^float cx ^float top ^float tall ^float depth]
+  (let [{:keys [w h per-cell]} view
+        sw                     (:w sprite)
+        sh                     (:h sprite)
+        texels                 (:px sprite)
+        wide                   (php// (php/* per-cell (php/* tall sw)) sh)
+        left                   (php/- (php/* cx per-cell) (php/* 0.5 wide))
+        x1                     (php/min w (php/\intval (php/\ceil (php/- (php/+ left wide) 0.5))))
+        y0                     (php/max 0 (php/\intval (php/\ceil (php/- top 0.5))))
+        y1                     (php/min h (php/\intval (php/\ceil (php/- (php/+ top tall) 0.5))))
+        step-u                 (php// sw wide)
+        step-v                 (php// sh tall)
+        v0                     (php/* step-v (php/- (php/+ y0 0.5) top))]
+    (loop [x (php/max 0 (php/\intval (php/\ceil (php/- left 0.5))))]
+      (when (php/< x x1)
+        (when (php/< depth (php/aget dists x))
+          (let [u (php/\intval (php/* step-u (php/- (php/+ x 0.5) left)))]
+            (loop [y y0 i (php/+ (php/* y0 w) x) v v0]
+              (when (php/< y y1)
+                (let [code (php/aget texels (php/+ (php/* (php/\intval v) sw) u))]
+                  ;; Also false for the nil past the last texel row.
+                  (when (php/> code 0)
+                    (php/aset canvas i (php/aget fade code))))
+                (recur (php/+ y 1) (php/+ i w) (php/+ v step-v))))))
+        (recur (php/+ x 1))))))
 
-(defn- blit-billboard-scaled
-  "blit-sprite-into at `scale` x the projected enemy height, kept centred
-   (corpses render a bit smaller than a live enemy). `pr` is the pitch
-   row offset so the billboard tracks the sheared horizon."
-  [buf sprite ^int col ^float d ^float scale ^int vw ^int vh ^float pd dists edists ^int pitch-offset]
-  (let [h (php/max 2 (php/intval (php/* (sprite-h-pd pd vh d 1.0) scale)))]
-    (blit-sprite-into buf sprite col d (php/+ (php/intdiv (php/- vh h) 2) pitch-offset) h vw vh dists edists)))
+(defn- fade-for
+  ;; Fog at half the strength walls get, plus a wound tint: sprites have to
+  ;; stay readable against stone at any range.
+  [colours ^float depth ^float wound]
+  (let [reach  (php// depth max-depth)
+        amount (php/min 0.65 (php/+ (php/min 0.65 (php/* reach reach)) (php/* 0.35 wound)))
+        top    (php/- (:levels colours) 1)]
+    (php/aget (:fade colours)
+              (php/max 0 (php/min top (php/intval (php/round (php/* top (php/- 1.0 (php/* 0.5 amount))))))))))
 
-(defn- blit-glow-into
-  "Coloured glow square + centre glyph for a far / no-sprite billboard
-   (pickup or fireball): the shared body of the two legacy NO_SPRITES
-   paths. `pr` is the pitch offset. Mutates + returns `bp` via
-   statement-position buf-set (caller must rebind, per the closure-array-
-   copy note)."
-  [bp proj ^float pd ^float d ^int col ^int pitch-offset shade glyph ^int vw ^int vh dists edists]
-  (let [hw     (php/max 1 (php/intdiv (:half-width proj) 2))
-        c-from (php/max 0 (php/- col hw))
-        c-to   (php/min (php/- vw 1) (php/+ col hw))
-        h      (sprite-h-pd pd vh d 1.0)
-        mid    (php/+ (php/intdiv (php/- vh h) 2) pitch-offset (php/intdiv h 2))
-        r-top  (php/max 0 (php/- mid (php/intdiv h 6)))
-        r-bot  (php/min vh (php/+ mid (php/intdiv h 6) 1))]
-    (loop [c c-from]
-      (when (php/<= c c-to)
-        (when (pickup-visible-at? d c dists edists)
-          (loop [r r-top]
-            (when (php/< r r-bot)
-              (buf-set bp (php/+ (php/* r vw) c) shade)
-              (recur (php/+ r 1)))))
-        (recur (php/+ c 1))))
-    (when (and (php/>= col 0) (php/< col vw)
-               (php/>= mid 0) (php/< mid vh)
-               (pickup-visible-at? d col dists edists))
-      (buf-set bp (php/+ (php/* mid vw) col) glyph))
-    bp))
+;; ---------------------------------------------------------------------
+;; Projection
+;; ---------------------------------------------------------------------
 
-(defn- death-frame
-  "Pick the death-animation frame for enemy `type-kw` at remaining
-   life-fraction `ttl-frac` (1.0 just-killed -> 0.0 gone). Frames run
-   collapse..corpse; the collapse frames play over the first part of the
-   fade, then the corpse holds. nil when the type has no baked death seq
-   (caller keeps the blood shading). pinky + spectre reuse :demon."
-  [type-kw ^float ttl-frac]
-  (let [k      (cond (php/=== type-kw :pinky)   :demon
-                     (php/=== type-kw :spectre) :demon
-                     :else                      type-kw)
-        frames (get death-sprites k)]
-    (when frames
-      (let [n   (php/count frames)
-            idx (php/min (php/- n 1)
-                         (php/intval (php/* (php/- 1.0 ttl-frac) (php/* n 2.5))))]
-        (php/aget frames (php/max 0 idx))))))
+(defn screen-point
+  "Where world point (x, y) lands: `[column depth]` as a php-array, the column
+   in fractional terminal columns, or nil behind the player."
+  [player ^int vw ^float x ^float y]
+  (let [dx    (php/- x (:x player))
+        dy    (php/- y (:y player))
+        cos-a (php/cos (:angle player))
+        sin-a (php/sin (:angle player))
+        depth (php/+ (php/* dx cos-a) (php/* dy sin-a))]
+    (when (php/> depth 0.05)
+      (php/array (php/+ (php/* 0.5 vw)
+                        (php// (php/* (fov-proj-dist vw) (php/- (php/* dy cos-a) (php/* dx sin-a))) depth))
+                 depth))))
 
-(defn- blood-frame
-  "Pick a Freedoom blood-spurt frame (big -> small) for a wound hit at
-   remaining life-fraction `ttl-frac` (1.0 fresh -> 0.0 gone)."
-  [^float ttl-frac]
-  (let [n (php/count blood-sprites)]
-    (when (php/> n 0)
-      (php/aget blood-sprites
-                (php/max 0 (php/min (php/- n 1)
-                                    (php/intval (php/* (php/- 1.0 ttl-frac) n))))))))
+;; ---------------------------------------------------------------------
+;; What to draw. A board is a php-array [sprite cx top tall depth wound],
+;; filed under a key that sorts far to near.
+;; ---------------------------------------------------------------------
 
-(defn- blit-blood-splat
-  "Blit a small blood-spurt `splat` at the enemy's torso (a third of the
-   projected height, upper-mid). Returns the buffer."
-  [buf splat ^int col ^float d ^int vw ^int vh ^float pd dists no-enemies ^int pitch-offset]
-  (let [eh   (sprite-h-pd pd vh d 1.0)
-        bh   (php/max 2 (php/intdiv eh 3))
-        mid  (php/+ (php/intdiv (php/- vh eh) 2) pitch-offset (php/intdiv eh 3))
-        etop (php/- mid (php/intdiv bh 2))]
-    (blit-sprite-into buf splat col d etop bh vw vh dists no-enemies)))
+(defn- add-board!
+  ;; `order` is the depth to sort by. Of two boards at one depth, the later
+  ;; one is painted last.
+  [^:by-ref boards ^float order board]
+  (php/aset boards
+            (php/- (php/* 1024 (php/\intval (php/* 65536.0 order))) (php/count boards))
+            board))
 
-(defn paint-blood-fx-into
-  "Draw every blood/death fx in `stats` into `blood-paint`. A kill fx
-   carries the dead enemy's `:type`: in sprite mode it blits a Freedoom
-   collapse->corpse plus a fresh blood spurt (so even a one-shot kill
-   spurts blood). A wound fx (no type) blits the small blood spurt. Under
-   NO_SPRITES both fall back to the ttl-tiered red shade. Wall-occluded
-   cells skip. Returns the mutated buffer (rebind it — PHP arrays pass by
-   value, and the sprite blits go through helpers)."
-  [blood-paint stats world dists vw vh ^float pd]
-  (let [no-enemies   (buf-mk)              ; sprites occlude on walls only
-        on?          (sprites-enabled?)
-        pitch-offset (pitch-rows (or (:pitch (:player world)) 0.0) vh)]
-    (reduce
-     (fn [bp fx]
-       (let [proj (project-enemy-pd pd fx (:player world) vw)]
-         (if (nil? proj)
-           bp
-           (let [col    (:col proj)
-                 d      (:dist proj)
-                 ttl    (or (:ttl fx) 0.0)
-                 type-k (:type fx)
-                 corpse (when (and on? type-k)
-                          (death-frame type-k (php// ttl corpse-ttl-seconds)))
-                 wsplat (when (and on? (not type-k))
-                          (blood-frame (php// ttl fx-ttl-seconds)))]
-             (cond
-               ;; Kill: collapse->corpse, plus a fresh spurt for the first
-               ;; ~0.45s so even a one-life one-shot kill bleeds.
-               corpse
-               (let [bp1     (blit-billboard-scaled bp corpse col d 0.5 vw vh pd dists no-enemies pitch-offset)
-                     elapsed (php/- corpse-ttl-seconds ttl)
-                     ksplat  (when (php/< elapsed 0.45)
-                               (blood-frame (php/max 0.0 (php/- 1.0 (php// elapsed 0.45)))))]
-                 (if ksplat
-                   (blit-blood-splat bp1 ksplat col d vw vh pd dists no-enemies pitch-offset)
-                   bp1))
-               ;; Wound: small Freedoom blood spurt at the torso.
-               wsplat
-               (blit-blood-splat bp wsplat col d vw vh pd dists no-enemies pitch-offset)
-               ;; NO_SPRITES: ttl-tiered red shade block.
-               :else
-               (let [hw     (:half-width proj)
-                     bsh    (cond (php/> ttl 0.65) kill-flash
-                                  (php/> ttl 0.5)  death-slump
-                                  (php/> ttl 0.35) death-collapse
-                                  (php/> ttl 0.15) blood-mid
-                                  :else            blood-dim)
-                     c-from (php/max 0 (php/- col hw))
-                     c-to   (php/min (php/- vw 1) (php/+ col hw))
-                     h      (sprite-h-pd pd vh d 1.0)
-                     r-top  (php/max 0 (php/+ (php/intdiv (php/- vh h) 2) pitch-offset (php/intdiv (php/* h 2) 3)))
-                     r-bot  (php/min vh (php/+ (php/intdiv (php/- vh h) 2) pitch-offset h))]
-                 (loop [c c-from]
-                   (when (php/<= c c-to)
-                     (when (php/< d (buf-get dists c))
-                       (loop [r r-top]
-                         (when (php/< r r-bot)
-                           (buf-set bp (php/+ (php/* r vw) c) bsh)
-                           (recur (php/+ r 1)))))
-                     (recur (php/+ c 1))))
-                 bp))))))
-     blood-paint
-     (or (get stats :fx) []))))
+;; The `nil` closing each of these matters: a `foreach` in tail position
+;; compiles to a closure that copies `boards`, and every write is lost.
 
-(defn paint-pickups-into
-  "Project each pickup to screen. In sprite mode (and when a baked
-   `sprite` is supplied) it blits the Freedoom item sprite small,
-   floating; otherwise it falls back to the coloured BG glow + centre
-   icon glyph. Per-column visibility honours both walls AND enemies.
+(defn- add-enemies! [^:by-ref boards view projs]
+  (foreach [proj projs]
+    (let [depth  (:dist proj)
+          tall   (php/* (:scale proj) (wall-rows depth))
+          sprite (sprite-for-type-lod (:type proj) (php/max 1 (php/intval tall))
+                                      (when (= :attacking (:state proj)) :attack))]
+      (when sprite
+        (add-board! boards depth
+                    (php/array sprite (:x proj) (php/- (floor-line view depth) tall) tall depth (:damage-ratio proj))))))
+  nil)
 
-   Returns the mutated buffer — PHP arrays pass by value, and the sprite
-   path goes through a helper, so the caller must rebind the result."
-  [blood-paint pickups player dists edists vw vh ^float pd shade-now glyph-now sprite-key]
-  (let [use-spr      (and (sprites-enabled?) (get pickup-sprites sprite-key))
-        pitch-offset (pitch-rows (or (:pitch player) 0.0) vh)]
-    (reduce
-     (fn [bp item]
-       (let [proj (project-enemy-pd pd item player vw)]
-         (if (nil? proj)
-           bp
-           (let [col  (:col proj)
-                 d    (:dist proj)
-                 ;; LOD: use the Freedoom item sprite whenever it would
-                 ;; render at >= 2 rows. A higher floor falls back to
-                 ;; quads at typical gameplay distances (d>1.8).
-                 ;; ph = min(16, 55% of projected height) gives a compact
-                 ;; billboard that sits low in the world; both bounds scale
-                 ;; by pd/proj-dist so pixel-doubled scenes match on-screen.
-                 lodr (php// pd proj-dist)
-                 ph   (php/min (php/max 2 (php/intval (php/* 16 lodr)))
-                               (php/intval (php/* (sprite-h-pd pd vh d 1.0) 0.55)))]
-             (if (and use-spr (php/>= ph (php/max 2 (php/intval (php/* 2 lodr)))))
-               ;; Sprite: Freedoom item billboard.
-               (let [etop (php/+ (php/intdiv (php/- vh ph) 2) pitch-offset)]
-                 (blit-sprite-into bp use-spr col d etop ph vw vh dists edists))
-               ;; Far / no-sprite: clean coloured glow + centre icon glyph.
-               (blit-glow-into bp proj pd d col pitch-offset shade-now glyph-now vw vh dists edists))))))
-     blood-paint
-     (or pickups []))))
+(defn pickup-items
+  "Every item lying in `world` as `[kind item]`, where `kind` keys
+   `pickup-sprites`."
+  [world]
+  (let [all (fn [world-key kind] (map (fn [item] [kind item]) (get world world-key)))]
+    (concat (all :hearts :heart)
+            (all :armors :armor)
+            (all :armor-shards :armor-shard)
+            (all :ammo-boxes :ammo)
+            (all :berserks :berserk)
+            (all :invulns :invuln)
+            (all :soulspheres :soulsphere)
+            (all :backpacks :backpack)
+            (map (fn [card] [(get {:blue :keycard-blue :red :keycard-red :yellow :keycard-yellow} (:colour card)) card])
+                 (:keycards world))
+            (map (fn [gun] [(:weapon gun) gun]) (:weapon-pickups world)))))
 
-(defn paint-projectiles-into
-  "Project each enemy fireball to screen and write its orange glow plus
-   a white-hot core glyph into `blood-paint`. Same projection +
-   visibility pipeline as pickups: `pickup-visible-at?` occludes the
-   bolt behind both walls (`dists`) AND nearer enemies (`edists`), so a
-   bolt flying past a closer monster is hidden by it instead of bleeding
-   through. The firing caster never hides its own bolt — the bolt
-   spawns ahead of the caster and only moves closer, so its depth stays
-   under the caster's at every column. The glow is a tight square (half
-   the projected half-width, a few rows tall) so a bolt stays a compact
-   dot rather than a wall-sized blob up close.
+(def- pickup-size
+  ;; Share of a wall's height. Items are larger than life so they read across
+  ;; a room, up to `pickup-max-rows`.
+  0.45)
 
-   Returns the mutated buffer — PHP arrays pass by value, so the caller
-   must rebind to see the writes."
-  [blood-paint projectiles player dists edists vw vh ^float pd]
-  (let [fireball     (and (sprites-enabled?) (get projectile-sprites :fireball))
-        pitch-offset (pitch-rows (or (:pitch player) 0.0) vh)]
-    (reduce
-     (fn [bp bolt]
-       (let [proj (project-enemy-pd pd bolt player vw)]
-         (if (nil? proj)
-           bp
-           (let [col (:col proj)
-                 d   (:dist proj)]
-             (if fireball
-               ;; Freedoom fireball billboard at half the projected enemy
-               ;; height so the bolt reads as a compact ball in flight.
-               (let [fh   (php/max 2 (php/intdiv (sprite-h-pd pd vh d 1.0) 2))
-                     etop (php/+ (php/intdiv (php/- vh fh) 2) pitch-offset)]
-                 (blit-sprite-into bp fireball col d etop fh vw vh dists edists))
-               ;; Legacy orange glow + white-hot core (NO_SPRITES).
-               (blit-glow-into bp proj pd d col pitch-offset fireball-shade fireball-glyph vw vh dists edists))))))
-     blood-paint
-     (or projectiles []))))
+(def- pickup-max-rows 32.0)
 
-(defn paint-tracers-into
-  "Render the cosmetic shot tracers (BFG ball / rocket): each flies from
-   its spawn toward the impact by `:t`/`:dur`, projected and blitted as a
-   Freedoom projectile sprite that recedes (shrinks) as it travels.
-   Wall-occluded. Returns the mutated buffer (rebind it)."
-  [blood-paint tracers player dists edists vw vh ^float pd]
-  (if (not (sprites-enabled?))
-    blood-paint
-    (reduce
-     (fn [bp tr]
-       (let [frac         (php// (:t tr) (php/max 0.001 (:dur tr)))
-             cx           (php/+ (:x tr) (php/* (php/- (:tx tr) (:x tr)) frac))
-             cy           (php/+ (:y tr) (php/* (php/- (:ty tr) (:y tr)) frac))
-             proj         (project-enemy-pd pd {:x cx :y cy} player vw)
-             spr          (get projectile-sprites (:kind tr))
-             pitch-offset (pitch-rows (or (:pitch player) 0.0) vh)]
-         (if (and proj spr)
-           (blit-billboard-scaled bp spr (:col proj) (:dist proj) 0.7 vw vh pd dists edists pitch-offset)
-           bp)))
-     blood-paint
-     (or tracers []))))
+(defn- add-pickups! [^:by-ref boards view player world]
+  (foreach [[kind item] (pickup-items world)]
+    (let [at (screen-point player (:vw view) (:x item) (:y item))]
+      (when at
+        (let [depth  (php/aget at 1)
+              tall   (php/min pickup-max-rows (php/* pickup-size (wall-rows depth)))
+              sprite (get pickup-sprites kind)]
+          (when sprite
+            (add-board! boards depth
+                        (php/array sprite (php/aget at 0) (php/- (floor-line view depth) tall) tall depth 0.0)))))))
+  nil)
+
+(defn- frame-at
+  ;; Frame of a baked sequence at `progress` 0..1, nil for an empty one.
+  [frames ^float progress]
+  (when frames
+    (let [n (count frames)]
+      (get frames (php/max 0 (php/min (php/- n 1) (php/intval (php/* progress n))))))))
+
+(def- splash-seconds
+  ;; How long a kill bleeds before the corpse is all that is left.
+  0.45)
+
+(defn- add-splash! [^:by-ref boards view at ^float progress]
+  (let [sprite (frame-at blood-sprites progress)]
+    (when sprite
+      (let [depth  (php/aget at 1)
+            body   (wall-rows depth)
+            tall   (php/max 4.0 (php// body 3.0))
+            ;; Chest height.
+            centre (php/- (:horizon view) (php// body 6.0))]
+        ;; Sorted just in front of the body it comes from.
+        (add-board! boards (php/- depth 0.3)
+                    (php/array sprite (php/aget at 0) (php/- centre (php/* 0.5 tall)) tall depth 0.0))))))
+
+(defn- add-corpse! [^:by-ref boards view at fx ^float progress]
+  ;; The collapse plays through the first part of the timeline, then the last
+  ;; frame lies still. Frames keep the scale the living enemy was drawn at.
+  (let [sprite (frame-at (get death-sprites (get sprite-type-map (:type fx))) (php/* 2.5 progress))]
+    (when sprite
+      (let [depth  (php/aget at 1)
+            living (:h (sprite-for-type (:type fx)))
+            tall   (php// (php/* (sprite-scale-for fx) (php/* (wall-rows depth) (:h sprite))) living)]
+        (add-board! boards depth
+                    (php/array sprite (php/aget at 0) (php/- (floor-line view depth) tall) tall depth 0.0))))))
+
+(defn- add-effects! [^:by-ref boards view player effects]
+  (foreach [fx effects]
+    (let [at  (screen-point player (:vw view) (:x fx) (:y fx))
+          ttl (or (:ttl fx) 0.0)]
+      (when at
+        (if (:type fx)
+          (let [elapsed (php/- corpse-ttl-seconds ttl)]
+            (add-corpse! boards view at fx (php// elapsed corpse-ttl-seconds))
+            (when (php/< elapsed splash-seconds)
+              (add-splash! boards view at (php// elapsed splash-seconds))))
+          (add-splash! boards view at (php/- 1.0 (php// ttl fx-ttl-seconds)))))))
+  nil)
+
+(defn- add-airborne! [^:by-ref boards view player x y sprite ^float size]
+  (let [at (screen-point player (:vw view) x y)]
+    (when (and at sprite)
+      (let [depth (php/aget at 1)
+            tall  (php/max 4.0 (php/* size (wall-rows depth)))]
+        (add-board! boards depth
+                    (php/array sprite (php/aget at 0) (php/- (:horizon view) (php/* 0.5 tall)) tall depth 0.0))))))
+
+(defn- add-shots! [^:by-ref boards view player world]
+  (foreach [bolt (:projectiles world)]
+    (add-airborne! boards view player (:x bolt) (:y bolt) (:fireball projectile-sprites) 0.5))
+  (foreach [shot (:shot-tracers world)]
+    (let [part (php// (:t shot) (php/max 0.001 (:dur shot)))]
+      (add-airborne! boards view player
+                     (php/+ (:x shot) (php/* part (php/- (:tx shot) (:x shot))))
+                     (php/+ (:y shot) (php/* part (php/- (:ty shot) (:y shot))))
+                     (get projectile-sprites (:kind shot))
+                     0.7)))
+  nil)
+
+(defn paint-billboards!
+  "Paint everything that stands, lies or flies in the scene, far to near.
+   `projs` is the frame's enemy projection list and `dists` the wall distance
+   per canvas column."
+  [^:by-ref canvas view dists projs world effects colours]
+  (let [player (:player world)
+        boards (php/array)]
+    (add-enemies! boards view projs)
+    (add-pickups! boards view player world)
+    (add-effects! boards view player effects)
+    (add-shots! boards view player world)
+    (php/krsort boards)
+    (foreach [board boards]
+      (let [depth (php/aget board 4)]
+        (paint-sprite! canvas view dists (php/aget board 0) (fade-for colours depth (php/aget board 5))
+                       (php/aget board 1) (php/aget board 2) (php/aget board 3) depth)))))
+
+;; ---------------------------------------------------------------------
+;; Column data shared with the overlays
+;; ---------------------------------------------------------------------
+
+(defn nearest-enemies
+  "Depth of the nearest visible enemy per terminal column, as a php-array with
+   gaps where there is none. `dists` holds one wall distance per terminal
+   column. Overlays use it to stay behind closer monsters."
+  [projs dists ^int vw]
+  (let [out (php/array)]
+    ;; Projections come far to near, so the last write is the nearest.
+    (foreach [proj projs]
+      (let [depth  (:dist proj)
+            sprite (or (sprite-for-type (:type proj)) {:w 1 :h 1})
+            reach  (php// (php/* 0.5 (php/* (php/* (:scale proj) (wall-rows depth)) (:w sprite))) (:h sprite))
+            c1     (php/min (php/- vw 1) (php/intval (php/+ (:x proj) reach)))]
+        (loop [c (php/max 0 (php/intval (php/- (:x proj) reach)))]
+          (when (php/<= c c1)
+            (when (php/< depth (php/aget dists c))
+              (php/aset out c depth))
+            (recur (php/+ c 1))))))
+    out))
 
 (defn build-blood-cols
   "Directional blood mask: per-column intensity in [0, 1]. Non-zero

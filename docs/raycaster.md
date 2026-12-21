@@ -37,7 +37,7 @@ Returns the raw, uncorrected distance. Hitscan (`combat`) and enemy line-of-sigh
 ;; => {:dists :hits :sides :hxs :hys :wallxs :floordxs :floordys}
 ```
 
-Casts `width / scale` rays and returns parallel PHP arrays, one entry per output column. With `scale` > 1 each sample fills `scale` neighbouring columns.
+Takes the viewport width in terminal columns and a ray `density`. Casts `density` rays per column and returns parallel PHP arrays, one entry per ray. `width` alone sets the field of view; the renderer asks for 2 rays per column when Quad detail is on.
 
 | Key | Meaning |
 |---|---|
@@ -46,13 +46,10 @@ Casts `width / scale` rays and returns parallel PHP arrays, one entry per output
 | `sides` | 0 = vertical face, 1 = horizontal face (side shading) |
 | `hxs`, `hys` | hit cell coordinates (texture variation) |
 | `wallxs` | wall-hit fraction in [0, 1): the texture U coordinate |
-| `floordxs`, `floordys` | floor-cast basis: ray direction / cos(offset) |
-
-A floor cell at per-row perpendicular distance `dperp` sits at world `player + dperp * (floordx, floordy)`, so the renderer needs no per-cell trig.
 
 ## Angular offset, not linear sweep
 
-Each column's ray angle is `atan(col-offset / fov-proj-dist)`. A wider terminal widens the FOV without scaling walls. A linear sweep would scale walls with width.
+Each ray's angle is `atan(column-offset / fov-proj-dist)`, with fractional offsets between columns at density 2. A wider terminal widens the FOV without scaling walls. A linear sweep would scale walls with width.
 
 Below `fov-clamp-width` (~167 cols, where the natural FOV hits 100°) `fov-proj-dist` returns the flat `proj-dist`, so narrow terminals widen naturally (80 cols ~60°, 120 cols ~81°, 140 cols ~90°). At or above it, the distance scales with width and pins the FOV at 100°. Ultrawide terminals gain horizontal resolution instead of edge fisheye, which sets in past ~110°. Wall height still uses the flat `proj-dist`.
 
@@ -70,33 +67,27 @@ Edge rays travel further than central rays to reach the same wall plane. Multipl
 (pitch-rows pitch vh)               ; integer horizon shear for a pitch fraction
 ```
 
-- `wall-px` = `num / ((max 0.3 dist) * char-aspect)`. `num` is `proj-dist` for a one-unit wall, or `n * proj-dist` for an n-sub-row half-block slice. The 0.3 floor stops a surface in the player's own cell projecting to infinity. The cell-resolution path (`compute-wall-shades`) and the half-block path (`build-wall-sub-bounds`) both call it, so they agree to the last bit.
+- `wall-px` = `num / ((max 0.3 dist) * char-aspect)`. `num` is `proj-dist` for a one-unit wall, or `n * proj-dist` for an n-sub-row half-block slice. The 0.3 floor stops a surface in the player's own cell projecting to infinity. The renderer works in pixel rows with the same formula (`scene/wall-scale`, `scene/wall-rows`).
 - `project-height` = `vh/2 - (z - eye-z) * (wall-px pd dist)`. The horizon sits at `vh/2`. The flat wall is `eye-z = 0.5`, top `z = 1`, bottom `z = 0`.
 - `char-aspect` (2.0) lives here too, so the kernel stays pure `core/` with no `io/` dependency.
 
 ## Look up/down (pitch): horizon shear
 
-Looking up or down is a vertical shear of the horizon, not a re-projection, so it costs no extra rays. The player carries `:pitch` in `[-1, 1]` (clamped by `state/clamp-pitch`). `pitch-rows` = `round(pitch * pitch-cap * vh)`, with `pitch-cap` = 0.4, gives an integer scene-row offset `pr`. Positive pitch (look up) slides the horizon down the screen, showing more sky.
+Looking up or down is a vertical shear of the horizon, not a re-projection, so it costs no extra rays. The player carries `:pitch` in `[-1, 1]` (clamped by `state/clamp-pitch`). `pitch-rows` = `round(pitch * pitch-cap * vh)`, with `pitch-cap` = 0.4, gives an integer row offset. Positive pitch (look up) slides the horizon down the screen, showing more sky.
 
-`frame->string` computes `pr` once and adds it everywhere the scene centres on `vh/2`:
-
-- wall tops in `compute-wall-shades` (`top = (vh - wall-h)/2 + pr`)
-- sub-row seam bounds in `build-wall-sub-bounds` (`+ pr*n`)
-- floor-cast distance tables `build-floor-dperp` / `build-floor-dperp-sub`
-- sky and floor gradients in `frame-math` (the gradient cache keys on `(vh, pr)`)
-- enemy sprite feet rows, so feet, shadow and overlays shear with the floor
+The scene and the hit gate call it with different row counts: the renderer with its pixel rows (two per terminal row), so the view tilts in half-row steps, and `combat/aim-pr` with terminal rows. Every painter places its output relative to the shifted horizon (`scene/new-view`).
 
 The crosshair stays fixed as a weapon sight. Every offset is additive and 0 at `pitch = 0`, so a level gaze renders byte-for-byte like the no-pitch path (`render-cache-test/test-frame-bytes-pinned`).
 
-### Head bob: a second term into `pr` (#411)
+### Head bob: a second term in the shear (#411)
 
 The walk-cycle head bob adds another horizon shear on top of pitch. `bob-rows` = `round(intensity * bob-cap * vh * sin(phase))`, with `bob-cap` = 0.05. `phase` is the world's `:bob-phase`, advanced by ground distance in `physics/apply-physics` and settled to 0 at rest. `intensity` comes from the View bob setting (default 0, off). A resting or bob-off frame is byte-identical to no bob. The bob never reaches the hit gate: `combat/aim-pr` uses true pitch only, so the nod cannot move where a shot lands.
 
 ## Sprite anchoring and hitscan
 
-Enemy billboards stand on their feet: the renderer places each sprite on its projected floor row and draws the body upward by its pixel height. Shadow, face glyph and floating HP digit derive from that row.
+Enemy billboards stand on their feet: the renderer places each sprite on its projected floor row and draws the body upward by its pixel height. Overlays above its head derive from the same projection.
 
-Their horizontal positions use the same width-aware `fov-proj-dist` as the wall rays. The size and vertical placement still use `proj-dist`, so a wide viewport does not move a sprite away from its wall ray or change its height. Pixel-doubled scenes apply the same field of view at half scale; on an odd terminal width the scene column can differ by one cell from the full-resolution projection.
+Their horizontal positions use the same width-aware `fov-proj-dist` as the wall rays. The size and vertical placement still use `proj-dist`, so a wide viewport does not move a sprite away from its wall ray or change its height.
 
 Hitscan reuses the same projection. A shot connects when the fixed screen-centre crosshair lands inside the drawn body. Looking up slides a sprite down past the centre, looking down lifts it: a short far billboard slips off the crosshair, a tall near one stays caught.
 
@@ -104,7 +95,7 @@ Hitscan reuses the same projection. A shot connects when the fixed screen-centre
 
 Two private atoms memoize input-determined data:
 
-- `offset-cache`: per-column FOV offsets and their cosines, built once per width.
+- `offset-cache`: per-ray FOV offsets and their cosines, built once per width and density.
 - `pause-cast-cache` holds the last paused cast. It matches viewport size, player position, angle and grid identity. A switch or shutter change between pauses forces a new cast, even when the player stays still. Active frames never touch it, so pause overlays and the help menu cost no cast.
 
 Neither cache changes results for given inputs, so casts remain referentially transparent. Tests check distances, side bits, hit cells and array lengths against literal grids.

@@ -1,6 +1,6 @@
 (ns phel-doom-tests.io.enemy-sprite-test
   (:require phel.test :refer [deftest is])
-  (:require phel-doom.io.render.enemy-sprite :refer [sprite-for-type sprite-for-type-lod sprite-mips attack-mips sprite-fade half-mip sprite-col-x enemy-sprite-cell enemy-sprite-quad])
+  (:require phel-doom.io.render.enemy-sprite :refer [sprite-for-type sprite-for-type-lod sprite-mips attack-mips])
   (:require phel-doom.io.render.enemy-sprites-data :refer [enemy-sprites projectile-sprites death-sprites blood-sprites pickup-sprites]))
 
 ;; ---------------------------------------------------------------------
@@ -24,65 +24,6 @@
 (deftest test-sprite-for-type-unknown-is-nil
   (is (nil? (sprite-for-type :not-a-monster)))
   (is (nil? (sprite-for-type nil))))
-
-;; ---------------------------------------------------------------------
-;; enemy-sprite-cell: pure per-cell sampler. Build a tiny 2x2 grid so
-;; pixel positions are exact. -1 = transparent.
-;; Each screen cell stacks TWO sprite sub-pixels (half-block). Use a
-;; 1-wide x 4-tall grid so a 2-cell-tall box maps one sprite row per
-;; sub-pixel and top/bot differ per cell:
-;;   px (col 0): row0=10  row1=20  row2=-1  row3=30
-;; Box rows [0,2): cell 0 stacks sprite rows 0(top)+1(bot); cell 1
-;; stacks rows 2(top)+3(bot).
-;; ---------------------------------------------------------------------
-
-(def grid (php/array 10 20 -1 30))
-
-;; identity fog level: level 23 leaves every code untouched
-(def fade-id (php/aget sprite-fade 23))
-
-(deftest test-sprite-col-x-maps-and-clamps
-  ;; Enemy centred at col 5, half-width 2 (span 5), sprite width 2.
-  (is (= 0 (sprite-col-x 2 5 2 3)) "left edge -> sx 0")
-  (is (= 1 (sprite-col-x 2 5 2 7)) "right edge -> sx 1")
-  ;; A column past the billboard clamps into [0, sw-1].
-  (is (= 1 (sprite-col-x 2 5 2 99)) "far right clamps to sw-1"))
-
-(deftest test-both-subpixels-opaque-is-halfblock
-  ;; cell 0: top=row0=10, bot=row1=20. sw=1 so left=right sample (no
-  ;; horizontal variation) -> quadrant mask 12 -> ▀ fg=top bg=bot,
-  ;; byte-identical to the pre-quadrant half-block.
-  (is (= "\e[38;5;10m\e[48;5;20m▀" (enemy-sprite-cell grid 1 4 0 0 0 2 0 fade-id))))
-
-(deftest test-one-subpixel-opaque-is-solid-block
-  ;; cell 1: top=row2=-1, bot=row3=30 -> solid block of the opaque half.
-  (is (= "\e[38;5;30m█" (enemy-sprite-cell grid 1 4 0 0 0 2 1 fade-id))))
-
-(deftest test-both-subpixels-transparent-is-nil
-  ;; A fully transparent column -> nil (caller keeps the wall/floor cell).
-  (let [g (php/array -1 -1 -1 -1)]
-    (is (nil? (enemy-sprite-cell g 1 4 0 0 0 2 0 fade-id)))))
-
-(deftest test-sy-clamps-into-range
-  ;; A row well past the box clamps to the last sub-rows (still in-range).
-  (is (some? (enemy-sprite-cell grid 1 4 0 0 0 2 99 fade-id))))
-
-;; ---------------------------------------------------------------------
-;; Quadrant horizontal detail: a 2-wide grid with left != right colours
-;; on a fully-opaque cell picks a quadrant glyph (here ▌: left column =
-;; fg, right column = bg). Grid 2x2 row-major: row0=[10 20] row1=[10 20].
-;;   tl=10 tr=20 bl=10 br=20 -> fg=10, c2=20, mask=8|2=10 -> ▌
-;; ---------------------------------------------------------------------
-
-(deftest test-quadrant-horizontal-split-picks-left-half-block
-  (let [g (php/array 10 20 10 20)]
-    ;; sw=2, sx=0 (left col), sxr=1 (right col), box rows [0,1) -> row 0.
-    (is (= "\e[38;5;10m\e[48;5;20m▌" (enemy-sprite-cell g 2 2 0 1 0 1 0 fade-id)))))
-
-(deftest test-quadrant-uniform-opaque-is-solid-block
-  ;; All four sub-pixels the same colour -> solid block, no ▀ pair.
-  (let [g (php/array 7 7 7 7)]
-    (is (= "\e[38;5;7m█" (enemy-sprite-cell g 2 2 0 1 0 1 0 fade-id)))))
 
 ;; ---------------------------------------------------------------------
 ;; Projectile + death sprite data (baked from Freedoom).
@@ -118,110 +59,9 @@
       (is (php/> (:w g) 0) (str (name k) " has size")))))
 
 ;; ---------------------------------------------------------------------
-;; enemy-sprite-quad: the raw 2x2 texel sample behind enemy-sprite-cell,
-;; consumed by the pixel-doubled renderer (one texel per output cell of
-;; the 2x2 block). Must agree with the composed-cell sampling.
+;; Mip chain: sprite-for-type-lod picks the level matching the height on
+;; screen.
 ;; ---------------------------------------------------------------------
-
-(defn- quad-of [px sw sh row etop ebot]
-  (enemy-sprite-quad px sw sh 0 1 etop ebot row fade-id))
-
-(deftest test-quad-uniform-sprite-is-uniform
-  ;; 2x2 sprite, all texels colour 196, billboard of 1 row.
-  (let [px (php/array 196 196 196 196)
-        q  (quad-of px 2 2 0 0 1)]
-    (is (= 196 (php/aget q 0)))
-    (is (= 196 (php/aget q 1)))
-    (is (= 196 (php/aget q 2)))
-    (is (= 196 (php/aget q 3)))))
-
-(deftest test-quad-passes-transparency-through
-  ;; Top row transparent, bottom row opaque: A-pair -1, B-pair colour.
-  (let [px (php/array -1 -1 40 41)
-        q  (quad-of px 2 2 0 0 1)]
-    (is (= -1 (php/aget q 0)))
-    (is (= -1 (php/aget q 1)))
-    (is (= 40 (php/aget q 2)))
-    (is (= 41 (php/aget q 3)))))
-
-(deftest test-quad-left-right-columns-differ
-  ;; sx=0 / sxr=1 sample the two sprite columns independently.
-  (let [px (php/array 10 20 30 40)
-        q  (quad-of px 2 2 0 0 1)]
-    (is (= 10 (php/aget q 0)))
-    (is (= 20 (php/aget q 1)))
-    (is (= 30 (php/aget q 2)))
-    (is (= 40 (php/aget q 3)))))
-
-;; ---------------------------------------------------------------------
-;; Distance fog: sprite-fade level 23 is identity, lower levels darken,
-;; and the transparent marker -1 always passes through unchanged.
-;; ---------------------------------------------------------------------
-
-(deftest test-sprite-fade-identity-at-23
-  (is (= 196 (php/aget fade-id 196)) "cube code unchanged at level 23")
-  (is (= 250 (php/aget fade-id 250)) "grayscale unchanged at level 23")
-  (is (= -1 (php/aget fade-id -1)) "transparent passes through"))
-
-(deftest test-sprite-fade-darkens-at-low-levels
-  (let [dark (php/aget sprite-fade 5)]
-    (is (php/< (php/aget dark 250) 250) "grayscale darkens")
-    (is (= -1 (php/aget dark -1)) "transparent still passes through")
-    ;; cube code darkens toward black but stays inside the cube
-    (let [c (php/aget dark 196)]
-      (is (php/>= c 16) "still a cube code")
-      (is (php/< c 196) "darker than the source red"))))
-
-(deftest test-sprite-cell-applies-fade
-  ;; Same sample as test-both-subpixels-opaque-is-halfblock but through
-  ;; a dark fog level: both sub-pixel codes must come out of the LUT.
-  (let [dark (php/aget sprite-fade 5)
-        want (str "\e[38;5;" (php/aget dark 10) "m\e[48;5;" (php/aget dark 20) "m▀")]
-    (is (= want (enemy-sprite-cell grid 1 4 0 0 0 2 0 dark)))))
-
-(deftest test-sprite-quad-applies-fade
-  (let [dark (php/aget sprite-fade 5)
-        px   (php/array -1 -1 250 250)
-        q    (enemy-sprite-quad px 2 2 0 1 0 1 0 dark)]
-    (is (= -1 (php/aget q 0)) "transparent texel stays -1")
-    (is (= (php/aget dark 250) (php/aget q 2)) "opaque texel faded")))
-
-;; ---------------------------------------------------------------------
-;; Mip chain: half-mip box-filters 2x2 blocks, keeps silhouettes (a
-;; block needs >= 2 opaque sources), and sprite-for-type-lod picks the
-;; level matching the on-screen sub-row count.
-;; ---------------------------------------------------------------------
-
-(deftest test-half-mip-dims-and-uniform-color
-  ;; 4x4 sprite of one cube colour halves to 2x2 of the same colour.
-  (let [px (php/array)]
-    (dotimes [i 16] (php/aset px i 196))
-    (let [m (half-mip {:w 4 :h 4 :px px})]
-      (is (= 2 (:w m)))
-      (is (= 2 (:h m)))
-      (is (= 196 (php/aget (:px m) 0)) "uniform block keeps its colour"))))
-
-(deftest test-half-mip-transparency-majority
-  ;; Block with 1 opaque of 4 -> transparent; 2 of 4 -> opaque.
-  (let [px (php/array 196 -1 -1 -1
-                      196 196 -1 -1
-                      -1 -1 -1 -1
-                      -1 -1 -1 -1)
-        m  (half-mip {:w 4 :h 4 :px px})]
-    (is (= -1 (php/aget (:px m) 1)) "1 of 4 opaque stays transparent")
-    (is (php/!== -1 (php/aget (:px m) 0)) "3 of 4 opaque becomes opaque")))
-
-(deftest test-half-mip-min-opaque-1-preserves-lone-texel
-  ;; With min-opaque=1 a single opaque source in a 2x2 block must
-  ;; produce an opaque output texel. The standard (default) call still
-  ;; requires >= 2 opaque sources in the same block -> transparent.
-  (let [px       (php/array 196 -1
-                            -1  -1)
-        spr      {:w 2 :h 2 :px px}
-        m-strict (half-mip spr 2)
-        m-loose  (half-mip spr 1)]
-    (is (= -1 (php/aget (:px m-strict) 0)) "min-opaque=2: 1-of-4 -> transparent")
-    (is (php/!== -1 (php/aget (:px m-loose) 0))  "min-opaque=1: 1-of-4 -> opaque")))
 
 (deftest test-sprite-mips-m2-has-opaque-texels-for-thin-features
   ;; The m2 chain for :imp must retain some opaque texels in its top

@@ -1,0 +1,45 @@
+;; Test helper: reads an encoded scene back as pixels, the way a terminal
+;; would show it.
+(ns phel-doom-tests.io.ansi-screen)
+
+(def- masks
+  ;; Block glyph -> quarters it paints in the foreground (TL 8, TR 4, BL 2, BR 1).
+  (php/array_flip (php/array " " "▗" "▖" "▄" "▝" "▐" "▞" "▟" "▘" "▚" "▌" "▙" "▀" "▜" "▛" "█")))
+
+(defn- colour-of [params]
+  ;; `38;5;240` -> 240, `48;2;1;2;3` -> "1;2;3", `44` -> 4, `91` -> 9.
+  (let [n (php/intval params)]
+    (cond
+      (php/str_starts_with (php/substr params 2) ";5;") (php/intval (php/substr params 5))
+      (php/str_starts_with (php/substr params 2) ";2;") (php/substr params 5)
+      (php/< n 50)                                      (php/% n 10)
+      :else                                             (php/+ 8 (php/% n 10)))))
+
+(defn- foreground? [params]
+  (or (php/str_starts_with params "3") (php/str_starts_with params "9")))
+
+(defn decode-row
+  "Encoded cells as a vector, each the colours of its quarters [tl tr bl br]."
+  [row]
+  (let [tokens (php/array)]
+    (php/preg_match_all "/\\x1b\\[([0-9;]*)m|(\\X)/u" row tokens php/PREG_SET_ORDER)
+    (loop [i 0 fg nil bg nil cells []]
+      (if (php/>= i (php/count tokens))
+        cells
+        (let [token (php/aget tokens i)
+              glyph (php/aget token 2)
+              sgr   (php/aget token 1)]
+          (cond
+            glyph             (let [mask (php/aget masks glyph)
+                                    at   (fn [bit] (if (php/> (php/& mask bit) 0) fg bg))]
+                                (recur (php/+ i 1) fg bg (conj cells [(at 8) (at 4) (at 2) (at 1)])))
+            (= "0" sgr)       (recur (php/+ i 1) nil nil cells)
+            (foreground? sgr) (recur (php/+ i 1) (colour-of sgr) bg cells)
+            :else             (recur (php/+ i 1) fg (colour-of sgr) cells)))))))
+
+(defn decode-scene
+  "The first `vh` rows of a frame `vw` wide, as a vector of rows of cells. The
+   pen carries over from row to row, so the rows are read as one stream."
+  [frame ^int vw ^int vh]
+  (let [stream (php/implode "" (php/array_slice (php/explode "\n" frame) 0 vh))]
+    (vec (map vec (partition vw (decode-row stream))))))

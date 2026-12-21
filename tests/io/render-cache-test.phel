@@ -7,30 +7,19 @@
   (:require phel-doom.core.state :refer [rebuild-pgrid new-world new-player])
   (:require phel-doom.core.rng :as rng)
   (:require phel-doom.io.savegame :refer [world->savestring savestring->world])
+  (:require phel-doom-tests.io.ansi-screen :refer [decode-scene])
   (:require phel-doom-tests.io.render-fixtures :refer [world stats scene])
-  (:require phel-doom.io.render.frame-math :refer [halfblock build-sky-halfblock scene-rows])
-  (:require phel-doom.io.render.palette :refer [shade-code-table boss-door-marker])
+  (:require phel-doom.io.render.palette :refer [boss-door-marker])
+  (:require phel-doom.io.render.scene :refer [wall-rows])
+  (:require phel-doom.io.render.texture :refer [mip-size])
   (:require phel-doom.io.render.hud :refer [minimap-rows minimap-door-pulse])
-  (:require phel-doom.io.render.main :refer [frame->string floor-tex-px wall-mip-size render!]))
-
-;; ---------------------------------------------------------------------
-;; Gradient memo (frame-gradients) transparency. The sky/floor gradient
-;; bundle is cached by vh in a module atom; these tests pin that the
-;; cache stays transparent: same size renders identically (cache hit),
-;; and a size that changes vh and changes back renders identically again
-;; (the rebuild path can't leave a stale/corrupt bundle).
-;; ---------------------------------------------------------------------
-
-(deftest test-same-size-renders-identically
-  ;; Deterministic at a fixed vh — the cache hit returns the same arrays.
-  (is (= (frame->string world stats 120 30)
-         (frame->string world stats 120 30))))
+  (:require phel-doom.io.render.main :refer [frame->string render!]))
 
 (deftest test-vh-change-and-back-is-stable
-  ;; vh changes (30 -> 40) force a rebuild; coming back to 30 must
-  ;; render exactly as the first 30 did (no stale bundle bleed-through).
+  ;; The backdrop and wall surfaces are kept between frames: a resize and
+  ;; back must not leave a stale one behind.
   (let [a (frame->string world stats 120 30)]
-    (frame->string world stats 120 40)   ; rebuild at vh' = 40 - hud rows
+    (frame->string world stats 120 40)
     (is (= a (frame->string world stats 120 30)))))
 
 (deftest test-different-size-differs
@@ -40,24 +29,13 @@
             (frame->string world stats 160 44))))
 
 (deftest test-frame-bytes-pinned
-  ;; Golden hash: the exact rendered bytes for a fixed world + stats at
-  ;; several viewports (full detail + pixel-doubled). Any unintended
-  ;; pixel change - e.g. a regression in the vertical-projection kernel -
-  ;; flips a hash and fails loudly. Update the constants DELIBERATELY when
+  ;; Golden hash: the exact bytes for a fixed world + stats, so an unintended
+  ;; change to any pixel fails loudly. Update the constants DELIBERATELY when
   ;; output is meant to change.
-  (is (= "a59c1609be16ad804195e295c80ae9ea" (php/md5 (frame->string world stats 120 30))))
-  (is (= "63f9f369f2ee55c290edc9166ea1908d" (php/md5 (frame->string world stats 80 24))))
-  (is (= "1e3920e278032b3b6d325f0dc656d60a" (php/md5 (frame->string world stats 160 44))))
-  (is (= "f80a511074a3c4cbc639507adc00d598" (php/md5 (frame->string world (assoc stats :px2? true) 120 30)))))
-
-(deftest test-full-detail-runs-preserve-visible-cells
-  (let [frame (frame->string world (assoc stats :quad true) 120 30)]
-    (is (= 1 (php/preg_match "/\\x1b\\[[0-9;]*m▀▀+\\x1b\\[0m\\n/u" frame))
-        "a row-ending run repeats each half-block")
-    (is (= 1 (php/preg_match "/\\x1b\\[[0-9;]*m([▘▝▖▗▌▐▚▞▙▛▜▟█])\\1+\\x1b\\[/u" frame))
-        "a mid-row run repeats each quadrant glyph")
-    (is (= 1 (php/preg_match "/\\x1b\\[[0-9;]*m  /u" frame))
-        "solid background runs remain compact")))
+  (is (= "e16eaddb8fddc838c8465bd0ce816001" (php/md5 (frame->string world stats 120 30))))
+  (is (= "e0b7f5121157bfa0a521e589d7a71ec7" (php/md5 (frame->string world stats 80 24))))
+  (is (= "00f77117ddef3d34a4228afd8ada0085" (php/md5 (frame->string world stats 160 44))))
+  (is (= "5c0ecc2fdf210e2d8d987391e1ab8f65" (php/md5 (frame->string world (assoc stats :quad true :texmip? true) 120 30)))))
 
 (defn- capture-render [render-stats]
   (php/ob_start)
@@ -97,11 +75,11 @@
 (deftest test-themes-change-wall-patterns-at-near-and-far-distances
   (foreach [y [2.5 5.5 8.5]]
     (let [room (wall-view cell-wall y)]
-      (foreach [[px2? filter?] [[false false] [false true] [true false] [true true]]]
-        (let [opts   (assoc stats :px2? px2? :texmip? filter?)
+      (foreach [[quad? filter?] [[false false] [false true] [true false] [true true]]]
+        (let [opts   (assoc stats :quad quad? :texmip? filter?)
               sample (fn [t] (wall-strip (assoc room :theme t) opts))
               strips (mapv sample [:base :steel :moss :clay :rust :hell])]
-          (is (= 6 (count (set strips))) (str "y " y " doubled " px2? " filtered " filter?))
+          (is (= 6 (count (set strips))) (str "y " y " quad " quad? " filtered " filter?))
           (is (= (get strips 1) (sample :steel)) "switching back restores the same surface"))))))
 
 (deftest test-wall-theme-after-loading-at-the-same-size
@@ -126,19 +104,15 @@
     (is (= (php/aget (php/explode "\n" (frame :base)) 25)
            (php/aget (php/explode "\n" (frame :hell)) 25)) "the textured floor still uses stone")))
 
-(defn- single-row-strip [room opts]
-  ;; One scene row and one HUD row force the smallest mip before distance fog hides the pattern.
-  (php/aget (php/explode "\n" (frame->string room opts 80 2)) 0))
-
 (deftest test-filtered-secret-walls-stay-out-of-phase
-  (is (= 8 (wall-mip-size true (* 2 (scene-rows 2 stats)))))
-  (foreach [[y crop] [[2.5 wall-strip] [5.5 wall-strip] [8.5 wall-strip] [2.5 single-row-strip]]]
+  (is (= 8 (mip-size (/ 64.0 (wall-rows 7.5)))) "the farthest view uses the smallest texture")
+  (foreach [y [2.5 5.5 8.5]]
     (let [plain   (wall-view cell-wall y)
           shifted (update-in plain [:player :x] + 0.5)
           secret  (wall-view cell-secret y)
           opts    (assoc stats :texmip? true)]
       (foreach [theme [:steel :moss :clay :rust :hell]]
-        (let [strip (fn [room] (crop (assoc room :theme theme) opts))]
+        (let [strip (fn [room] (wall-strip (assoc room :theme theme) opts))]
           (is (not= (strip plain) (strip secret)) (str theme " at " y))
           (is (= (strip shifted) (strip secret)) "a secret shifts the pattern by half a tile"))))))
 
@@ -179,158 +153,111 @@
         (is (not= lit (labyrinth-view x nil on)))))))
 
 (defn- landmark-opening [x]
-  ;; In the console view only the sky gap matters. Both wall orientations count as solid.
-  (let [opts  (assoc stats :light false :linux-console? true)
-        frame (labyrinth-view x nil opts)
-        row   (php/aget (php/explode "\n" frame) 7)
-        gap   #php[]]
-    (if (php/=== 1 (php/preg_match "/\\x1b\\[4[67]m +\\x1b\\[40m( +)\\x1b\\[4[67]m/" row gap))
-      (php/strlen (php/aget gap 1))
-      0)))
+  ;; Sky cells between the walls, on the plain colours of the console view.
+  (let [frame (labyrinth-view x nil (assoc stats :light false :linux-console? true))
+        row   (get (decode-scene frame 80 23) 7)]
+    (count (filter (fn [cell] (= 0 (first cell))) row))))
 
 (deftest test-unlit-split-pillar-has-a-narrower-opening-than-the-arch
   (is (< 0 (landmark-opening 24.5) (landmark-opening 11.5))))
 
 (defn- arena-row [grid x y held light? row]
+  ;; Decoded cells of one scene row, facing north.
   (let [player (new-player x y (php/* -0.5 php/M_PI))
         room   (assoc (new-world grid player (:lamps (config-for 10)))
                       :hide-weapon? true :door-lock :boss :held-keys held)
         opts   (assoc stats :level 10 :light light? :lives 10 :max-lives 10 :subpixel false)]
-    (php/aget (php/explode "\n" (frame->string room opts 80 24)) row)))
+    (get (decode-scene (frame->string room opts 80 24) 80 23) row)))
 
-(defn- centre-background [row]
-  (let [runs #php[]]
-    (php/preg_match_all "/\\x1b\\[48;5;([0-9]+)[0-9;]*m([^\\x1b]+)/u" row runs php/PREG_SET_ORDER)
-    (loop [i 0 col 0]
-      (when (php/< i (php/count runs))
-        (let [run (php/aget runs i)
-              end (php/+ col (php/mb_strlen (php/aget run 2)))]
-          (if (php/> end 40)
-            (php/intval (php/aget run 1))
-            (recur (php/+ i 1) end)))))))
+(defn- clarity [codes]
+  ;; Distance from the mid-grey haze: light cuts through it, making bright
+  ;; stone brighter and dark joints darker.
+  (apply + (map (fn [code] (php/abs (- code 242.5))) codes)))
 
 (deftest test-arena-light-brightens-the-landmark-and-darkens-the-recess
   ;; The two south-facing walls at y=11 have the same texture and distance.
   (let [grid  (:grid (parse-layout (:layout (config-for 10))))
-        shade (fn [x light?] (centre-background (arena-row grid x 16.5 #{} light? 9)))
+        shade (fn [x light?] (clarity (map (fn [row] (first (get (arena-row grid x 16.5 #{} light? row) 40))) (range 5 15))))
         unlit (shade 8.5 false)]
     (is (= unlit (shade 12.5 false)))
-    (is (< 231 (shade 12.5 true) unlit (shade 8.5 true) 256))))
+    (is (< (shade 12.5 true) unlit (shade 8.5 true)))))
 
 (deftest test-arena-switches-and-exit-keep-their-colours-under-room-light
-  (let [grid (:grid (parse-layout (:layout (config-for 10))))]
-    (foreach [[cell held mark] [[cell-switch-off #{} "\e[48;5;23;38;5;51mT"]
-                                [cell-switch-on #{} "\e[48;5;58;38;5;226mT"]
-                                [cell-door-boss #{} "\e[48;5;124;38;5;226;1m▌"]
-                                [cell-door-boss #{:boss} "\e[48;5;214m"]]]
-      (let [face (assoc-in grid [14 3] cell)
-            row  (arena-row face 3.5 15.5 held false 10)]
-        (is (str/contains? row mark))
-        (is (= row (arena-row face 3.5 15.5 held true 10)))))))
+  (let [grid  (:grid (parse-layout (:layout (config-for 10))))
+        faces (map (fn [[cell held]]
+                     (let [face (assoc-in grid [14 3] cell)
+                           row  (arena-row face 3.5 15.5 held false 10)]
+                       (is (= row (arena-row face 3.5 15.5 held true 10)))
+                       (set (apply concat (subvec row 30 50)))))
+                   [[cell-switch-off #{}] [cell-switch-on #{}] [cell-door-boss #{}] [cell-door-boss #{:boss}]])]
+    (is (contains? (first faces) 51) "an unused switch is cyan")
+    (is (contains? (second faces) 226) "a used one is yellow")
+    (is (= 4 (count (set faces))) "and the sealed exit does not look like the open one")))
 
-(deftest test-room-light-on-px2-renders-without-error
-  ;; Regression guard: px2 must thread hxs/hys through compact-cast-2, else
-  ;; light-on throws on (php/aget nil ...) per column. The frame renders and
-  ;; differs from the px2 unlit frame.
-  (let [lit (frame->string world (assoc stats :light true :px2? true) 120 30)]
-    (is (php/> (php/strlen lit) 0) "px2 + light on renders")
-    (is (not= lit (frame->string world (assoc stats :px2? true) 120 30))
-        "px2 light on differs from px2 unlit")))
+(deftest test-room-light-reaches-2x2-detail
+  (is (not= (frame->string world (assoc stats :light true :quad true) 120 30)
+            (frame->string world (assoc stats :quad true) 120 30))))
 
 (deftest test-view-bob-shears-scene-only-when-mid-stride
-  ;; End-to-end wiring (#411): with View bob ON, a resting frame
-  ;; (bob-phase 0) is byte-identical to the bob-off golden, but a
-  ;; mid-stride phase shears the whole scene so the bytes change. Proves
-  ;; the render term is actually plumbed AND that off/at-rest stays clean.
+  ;; #411: View bob at rest leaves the frame alone; mid-stride it moves the
+  ;; whole scene.
   (let [bob-on  (assoc stats :view-bob 1.0)
-        resting (php/md5 (frame->string world bob-on 120 30))
-        peak    (php/md5 (frame->string (assoc world :bob-phase (php/* 0.5 php/M_PI)) bob-on 120 30))]
-    (is (= "a59c1609be16ad804195e295c80ae9ea" resting)
-        "View bob on but at rest (bob-phase 0) stays the golden frame")
-    (is (not= resting peak) "a mid-stride bob shifts the whole scene")))
+        resting (frame->string world bob-on 120 30)
+        peak    (frame->string (assoc world :bob-phase (php/* 0.5 php/M_PI)) bob-on 120 30)]
+    (is (= (frame->string world stats 120 30) resting))
+    (is (not= resting peak))))
 
-(deftest test-muzzle-extralight-brightens-only-while-firing
-  ;; End-to-end wiring (#413): the muzzle extralight is 0 with no :fire-anim,
-  ;; so an idle frame is byte-identical to the golden; a shot (fire-anim at
-  ;; peak) lifts the near-death haze and brightens the walls. This pins the
-  ;; byte-identical-at-rest contract and that firing is actually plumbed;
-  ;; the min-23 CLAMP is guarded by the level-10 test below (this lives-5
-  ;; scene's net shift is too shallow to push any wall index past 23).
-  (let [firing (php/md5 (frame->string world (assoc stats :fire-anim 0.1) 120 30))]
-    (is (= "a59c1609be16ad804195e295c80ae9ea"
-           (php/md5 (frame->string world stats 120 30)))
-        "not firing (no :fire-anim) stays the golden frame - byte-identical")
-    (is (= "827b0c600da216ede894bee1c6e3bccd" firing)
-        "a fresh shot brightens the walls to this exact frame")
-    (is (not= "a59c1609be16ad804195e295c80ae9ea" firing)
-        "firing genuinely changes the scene bytes")))
+(defn- wall-tones [frame]
+  ;; Codes of the scene's middle row: all wall, no floor or HUD.
+  (vec (map first (get (decode-scene frame 120 29) 12))))
 
-(deftest test-muzzle-extralight-clamps-the-negative-haze
-  ;; Premise (seeded like the golden-geometry cases below): level 10 at
-  ;; level gaze has walls near enough that a firing frame's negative net
-  ;; haze shift (#413) pushes their shade index past 23. The min-23 clamp
-  ;; in the three shade kernels absorbs that overflow; WITHOUT it `buf-get`
-  ;; on the shade table returns nil and frame->string throws - so this test
-  ;; ERRORS if any clamp is dropped. That is a real crash in normal play
-  ;; (level 10, lives 5, a shot near a wall), not a synthetic edge case.
-  ;; The pinned hash also byte-regresses the brightened frame.
+(deftest test-muzzle-flash-lights-the-walls-while-firing
+  ;; #413, most visible in the haze of a player about to die.
+  (let [dying  (assoc stats :lives 1)
+        idle   (frame->string world dying 120 30)
+        firing (frame->string world (assoc dying :fire-anim 0.1) 120 30)]
+    (is (= idle (frame->string world (assoc dying :fire-anim 0.0) 120 30)))
+    (is (> (clarity (wall-tones firing)) (clarity (wall-tones idle))))))
+
+(deftest test-muzzle-flash-on-a-near-wall-stays-in-range
+  ;; Level 10 at 5 lives: the flash would lift the nearest walls past the
+  ;; brightest shade, which used to read past the end of the fade table.
   (rng/seed! 10)
   (let [w10    (mark-visible-cells (build-world 10 5 0 :normal #{:pistol}))
-        s10    (assoc stats :level 10)
-        firing (php/md5 (frame->string w10 (assoc s10 :fire-anim 0.1) 120 30))]
-    (is (= "9169d08b726cc7a8a968da8987734af0" firing)
-        "level-10 firing brightens to this exact clamped frame")
-    (is (not= firing (php/md5 (frame->string w10 s10 120 30)))
-        "firing genuinely brightens the walls vs the resting frame")))
+        firing (frame->string w10 (assoc stats :level 10 :fire-anim 0.1) 120 30)]
+    (is (every? (fn [code] (and (some? code) (<= 16 code 255))) (wall-tones firing)))))
 
-;; The golden hash above pins a single config (level 1, level gaze). The
-;; px2 / px1 scene emitters branch on scene geometry - sky above the wall
-;; top, textured floor below the wall bottom, and the graduated seam
-;; darken at each wall edge - so one config can't prove a `frame->string`
-;; refactor byte-identical. The table below pins that contract across a
-;; spread of those dimensions: level-to-level geometry (1/3/7/10), look
-;; up (sky-heavy top) and down (floor pulled up) via pitch, and both pixel
-;; modes incl. a px2 look-down case for the px2 floor-seam path. Together
-;; they are the safety net the emitter extraction (#350) is built on.
-;; build-world draws from the global RNG stream (no per-level reseed), so
-;; building inside a deftest would make the frame depend on ambient RNG
-;; state - i.e. on test execution order, flaky between a single-file run
-;; and the full suite. Seed per level first so each case is reproducible
-;; regardless of what ran before it.
-(defn- golden-frame [level ^float pitch px2?]
+;; Golden frames across level geometry (1/3/7/10), look up (sky-heavy top)
+;; and down (floor pulled up), and both pixel densities. Seed per level first:
+;; build-world draws from the global RNG stream, so without it the frame would
+;; depend on which test ran before.
+(defn- golden-frame [level ^float pitch quad?]
   (rng/seed! level)
   (frame->string
    (assoc-in (scene level)
              [:player :pitch] pitch)
-   (assoc stats :level level :px2? px2?)
+   (assoc stats :level level :quad quad? :texmip? quad?)
    120 30))
 
 (def golden-geometry-cases
-  ;; [level pitch px2? md5] - pitch +0.8 looks up (sky-heavy top), -0.8
-  ;; looks down (floor pulled up into view), 0.0 is level gaze.
-  [[1  0.8  false "0b8e832a813fb9e56f314ffa9168d281"]
-   [1  -0.8 false "baec95af6920d43d292b2d03c3824fc6"]
-   [3  0.0  false "77749b5f9dc15db8a1060b494f3b2c69"]
-   [7  0.0  false "694587ca90e9cbeaf6577ad85dce2222"]
-   [10 0.0  false "439fd841a46459b031e88bb985e49aa1"]
-   [3  0.0  true  "b8fda501ceb252a6712ce5fef01b06c0"]
-   [10 0.8  true  "3c4a7e5692219ebc6db2fd1de7cae17c"]
-   [3  -0.8 true  "346e88ca5b5794f4cb59ff50c20473da"]])
+  ;; [level pitch quad? md5] - pitch +0.8 looks up, -0.8 down, 0.0 ahead.
+  [[1  0.8  false "287a288b47a027cb60cfbce1584c4256"]
+   [1  -0.8 false "5f30919d149d624f828ebc47bd7944b0"]
+   [3  0.0  false "24976e5fa1d3acd44b145ab6827f70da"]
+   [7  0.0  false "be4f04fe886c38062de5009fbec697c8"]
+   [10 0.0  false "c356da3f659403c6bac501c78b84b83e"]
+   [3  0.0  true  "eadbc8424a63d3db07255eb937e83ed1"]
+   [10 0.8  true  "75f23404d3530cf84450c133de334668"]
+   [3  -0.8 true  "6d9124751e9ec82205e4905d89a4849d"]])
 
 (deftest test-frame-bytes-pinned-across-geometry
-  (doseq [[level pitch px2? expected] golden-geometry-cases]
-    (is (= expected (php/md5 (golden-frame level pitch px2?)))
-        (str "golden frame changed for level " level " pitch " pitch " px2? " px2?))))
-
-(deftest test-golden-geometry-cases-are-distinct
-  ;; Guard the premise: each case must render a DIFFERENT frame, else the
-  ;; coverage is an illusion - a regression that ignored pitch, level or
-  ;; px2 would collapse them and the hashes above would still pass in
-  ;; lockstep. Dedupe on the digest, not the multi-KB frame strings.
-  (let [digests (map (fn [[level pitch px2? _]] (php/md5 (golden-frame level pitch px2?)))
+  (let [digests (map (fn [[level pitch quad? _]] (php/md5 (golden-frame level pitch quad?)))
                      golden-geometry-cases)]
+    (foreach [[[level pitch quad? expected] digest] (map vector golden-geometry-cases digests)]
+      (is (= expected digest)
+          (str "golden frame changed for level " level " pitch " pitch " quad " quad?)))
     (is (= (count golden-geometry-cases) (count (set digests)))
-        "every golden geometry case renders a distinct frame")))
+        "every case renders a distinct frame")))
 
 ;; The golden world above carries no keycards / weapon-pickups, so its
 ;; hashes only exercise the empty-source path. These pin the non-empty
@@ -426,37 +353,9 @@
   (is (php/< (top-row-segments 0.0) (top-row-segments -0.8))
       "look down => less sky on top than level"))
 
-;; ---------------------------------------------------------------------
-;; Half-block sub-pixel cell cache (halfblock). Two distinct codes pack
-;; into a ▀ with top fg / bottom bg; equal codes collapse to a single-
-;; colour BG cell (fewer bytes, RLE-friendly). The memo must return a
-;; byte-identical cell on the second call (regression guard for the
-;; `def-`-ate-the-docstring bug that stored the cache as an empty string
-;; and corrupted entries via string-offset assignment).
-;; ---------------------------------------------------------------------
-
-(deftest test-halfblock-distinct-codes
-  (is (= "\e[38;5;240;48;5;232m▀" (halfblock 240 232))))
-
-(deftest test-halfblock-equal-codes-collapse
-  (is (= "\e[48;5;200m " (halfblock 200 200))))
-
-(deftest test-halfblock-memo-stable
-  ;; Same pair, twice: the cached entry must be the full, uncorrupted
-  ;; string (not a one-byte string-offset write).
-  (let [a (halfblock 81 16)
-        b (halfblock 81 16)]
-    (is (= a b))
-    (is (= "\e[38;5;81;48;5;16m▀" a))))
-
 (deftest test-crosshair-bg-is-real-rendered-cell
-  ;; The reticle `+` paints on the SGR of the ACTUAL cell the row loop
-  ;; rendered under it (captured live), so its BG always matches the
-  ;; surroundings. The captured cell string ends in `m`, so the crosshair
-  ;; attr immediately follows an `m`: "...m\e[97;1m+". If the capture
-  ;; broke (empty center cell), the `+` would follow the cursor-move `H`
-  ;; instead - the regression this guards against (the old recompute used
-  ;; the flat wall shade and read as a fake light box on textured walls).
+  ;; The `+` takes the background of the cell under it, so it never sits in a
+  ;; box of its own colour: "...m\e[97;1m+", not a bare cursor move.
   (let [frame (frame->string world stats 120 30)]
     (is (or (php/str_contains frame "m\e[97;1m+")
             (php/str_contains frame "m\e[93;1m+"))
@@ -485,67 +384,20 @@
          (frame->string world (assoc stats :aim-col nil :aim-row nil) 120 30))
       "nil reticle == centred crosshair (mouse-off byte-identity)"))
 
-(defn- arr-mm [a]
-  (let [n (php/count a)]
-    (loop [i 1 lo (php/aget a 0) hi (php/aget a 0)]
-      (if (php/< i n)
-        (let [v (php/aget a i)]
-          (recur (php/+ i 1) (php/min lo v) (php/max hi v)))
-        [lo hi]))))
-
-(deftest test-floor-texture-softer-than-wall
-  ;; The floor samples a contrast-softened copy of the stone texture so
-  ;; the hard dark cracks don't read as harsh black speckle at the grazing
-  ;; floor angle. The stone flat spans 232..249; the floor copy is
-  ;; compressed toward mid-grey, so its darks lift above 232 and its
-  ;; brights pull below 249 (robust to retuning the factor).
-  (let [[flo fhi] (arr-mm floor-tex-px)]
-    (is (php/> flo 232) "floor darks lifted above the wall's darkest (232)")
-    (is (php/< fhi 249) "floor brights pulled below the wall's brightest (249)")))
-
-(deftest test-build-sky-halfblock-shape
-  ;; One cell per row, each a non-empty paint string.
-  (let [vh  20
-        sky (build-sky-halfblock vh shade-code-table)]
-    (is (= vh (count sky)))
-    (is (php/> (php/strlen (php/aget sky 0)) 0))
-    (is (php/> (php/strlen (php/aget sky (php/- vh 1))) 0))))
-
-;; ---------------------------------------------------------------------
-;; Pixel-doubled mode (:px2? in stats). The scene renders at half
-;; resolution and each scene cell paints a 2x2 terminal block, so the
-;; frame still fills every terminal column on every scene row - the
-;; full-screen contract the auto pixel-scale relies on.
-;; ---------------------------------------------------------------------
-
-(defn- visible-width
-  "Printable width of one frame row (SGR escapes stripped)."
-  [row]
+(defn- visible-width [row]
   (php/mb_strlen (php/preg_replace "/\e\\[[0-9;]*[A-Za-z]/" "" row)))
 
-(deftest test-px2-rows-fill-the-terminal-width
-  (let [s    (frame->string world (assoc stats :px2? true) 120 30)
-        rows (php/explode "\n" s)]
-    ;; Every scene row paints exactly the full 120 columns.
-    (loop [i 0]
-      (when (php/< i 20)
-        (is (= 120 (visible-width (php/aget rows i))))
-        (recur (php/+ i 1))))))
+(deftest test-scene-rows-fill-the-terminal-width
+  (foreach [[cols rows] [[120 30] [119 29] [41 16]]]
+    (foreach [quad? [false true]]
+      (let [lines (php/explode "\n" (frame->string world (assoc stats :quad quad?) cols rows))]
+        (is (every? (fn [i] (= cols (visible-width (php/aget lines i)))) (range (- rows 1)))
+            (str cols "x" rows " quad " quad?))))))
 
-(deftest test-px2-odd-dims-still-fill
-  ;; Odd terminal sizes clip the last 2x2 block to one column / row.
-  (let [s    (frame->string world (assoc stats :px2? true) 119 29)
-        rows (php/explode "\n" s)]
-    (is (= 119 (visible-width (php/aget rows 0))))
-    (is (= 119 (visible-width (php/aget rows 13))))))
-
-(deftest test-px2-deterministic
-  (is (= (frame->string world (assoc stats :px2? true) 120 30)
-         (frame->string world (assoc stats :px2? true) 120 30))))
-
-(deftest test-px2-differs-from-full-detail
-  (is (not= (frame->string world (assoc stats :px2? true) 120 30)
-            (frame->string world stats 120 30))))
+(deftest test-low-detail-and-sub-pixel-off-rule-out-2x2-cells
+  (foreach [setting [{:fast-walls true} {:subpixel false}]]
+    (is (= (frame->string world (merge stats setting) 120 30)
+           (frame->string world (merge stats setting {:quad true}) 120 30)))))
 
 ;; ---------------------------------------------------------------------
 ;; L10 boss-locked exit: red on the minimap until the cyberdemon dies,
@@ -651,18 +503,17 @@
     (php/implode "\n" (php/array_slice rows 0 22))))
 
 (deftest test-linux-console-scene-uses-solid-distinct-surfaces
-  (foreach [px2? [false true]]
-    (let [scene (console-scene (assoc stats :linux-console? true :subpixel false :px2? px2?))]
-      (is (str/contains? scene "\e[40m") "black sky")
-      (is (str/contains? scene "\e[42m") "green floor")
-      (is (str/contains? scene "\e[47m") "light wall")
-      (is (str/contains? scene "\e[46m") "other wall orientation")
-      (is (not (str/contains? scene "\e[48;5;")) "no extended-colour texture pixels"))))
+  (let [scene (console-scene (assoc stats :linux-console? true :subpixel false :quad true))]
+    (is (str/contains? scene "\e[40m") "black sky")
+    (is (str/contains? scene "\e[42m") "green floor")
+    (is (str/contains? scene "\e[47m") "light wall")
+    (is (str/contains? scene "\e[46m") "other wall orientation")
+    (is (not (str/contains? scene "\e[48;5;")) "no extended-colour texture pixels")))
 
 (deftest test-linux-console-keeps-a-visible-secret-wall-clue
-  (foreach [px2? [false true]]
+  (foreach [quad? [false true]]
     (foreach [side [0 1]]
-      (let [console-stats (assoc stats :linux-console? true :subpixel false :px2? px2?)
+      (let [console-stats (assoc stats :linux-console? true :subpixel false :quad quad?)
             [x y]         (if (= side 0) [8 4] [4 8])
             player        (if (= side 0) (new-player 3.5 4.5 0.0) (new-player 4.5 3.5 (/ php/M_PI 2.0)))
             room          (fn [code] (assoc (new-world (assoc-in (:grid console-room) [y x] code) player) :hide-weapon? true))
@@ -677,8 +528,8 @@
         (is (= plain (frame->string (room 1) console-stats 80 24)))))))
 
 (deftest test-non-console-scene-is-unchanged-after-console-render
-  (foreach [px2? [false true]]
-    (let [ordinary (assoc stats :px2? px2?)
+  (foreach [quad? [false true]]
+    (let [ordinary (assoc stats :quad quad?)
           baseline (console-scene ordinary)]
       (console-scene (assoc ordinary :linux-console? true :subpixel false))
       (is (= baseline (console-scene ordinary)))

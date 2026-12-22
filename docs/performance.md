@@ -317,7 +317,7 @@ Looking up or down and head bob move the horizon, which rebuilds the backdrop: 0
 
 The renderer keeps single-slot memos (backdrop, wall surfaces, minimap plan) and per-width ray tables. A cache whose keys keep changing can grow every frame until a long session reaches the memory limit.
 
-Peak memory over a few hundred moving frames (2026-12-22): 68 MB at 120x30 and 240x60, 74 MB at 400x100, about 4 MB more with Truecolor. A default 128M `memory_limit` has room. `tests/io/render-memory-test.phel` runs 400 moving frames after a 30-frame warmup with a 256 KB budget, which catches a leak of ~640 bytes per frame.
+Peak memory over a few hundred moving frames (2026-12-22): 68 MB at 120x30 and 240x60, 74 MB at 400x100, about 4 MB more with Truecolor. A default 128M `memory_limit` has room. Those figures are for a game that is already compiled. The first start after an install compiles in the same process, and that session stays at about 740 MB (680 MB before the renderer rewrite). `tests/io/render-memory-test.phel` runs 400 moving frames after a 30-frame warmup with a 256 KB budget, which catches a leak of ~640 bytes per frame.
 
 ## Tried and rejected (do not retry)
 

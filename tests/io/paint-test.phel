@@ -310,8 +310,8 @@
   (let [a (php/array)] (dotimes [i 81] (php/aset a i nil)) a))
 
 (defn- telegraph-out [projs]
-  (php/implode "" (paint-attack-telegraphs (buf-mk) projs {} 80 24
-                                           clear-dists no-enemy-depths 1 0)))
+  (php/implode "" (paint-attack-telegraphs (buf-mk) projs 80 24
+                                           clear-dists no-enemy-depths 0)))
 
 (def- winding-up
   {:col 40 :dist 6.0 :type :caco :state :attacking :lives 3 :max-lives 3})
@@ -339,24 +339,15 @@
   ;; wallhack pointing at the next ambush.
   (let [near-wall (let [a (php/array)] (dotimes [i 81] (php/aset a i 2.0)) a)
         out       (php/implode "" (paint-attack-telegraphs
-                                   (buf-mk) [winding-up] {} 80 24
-                                   near-wall no-enemy-depths 1 0))]
+                                   (buf-mk) [winding-up] 80 24
+                                   near-wall no-enemy-depths 0))]
     (is (= "" out) "enemy at depth 6 behind a wall at depth 2 paints nothing")))
 
 (deftest test-telegraph-hides-behind-a-nearer-sprite
   (let [nearer (let [a (php/array)] (dotimes [i 81] (php/aset a i 3.0)) a)]
     (is (= "" (php/implode "" (paint-attack-telegraphs
-                               (buf-mk) [winding-up] {} 80 24
-                               clear-dists nearer 1 0))))))
-
-(deftest test-telegraph-scales-into-terminal-cells-when-pixel-doubled
-  ;; Scene-space contract: sc multiplies the emitted coordinates, so the
-  ;; px2 mark lands on the doubled terminal cell, not the scene cell.
-  (let [out (php/implode "" (paint-attack-telegraphs
-                             (buf-mk) [(assoc winding-up :col 20)] {} 40 12
-                             clear-dists no-enemy-depths 2 0))]
-    (is (str/contains? out "!"))
-    (is (str/contains? out ";41H") "scene col 20 -> terminal col 2*20+1")))
+                               (buf-mk) [winding-up] 80 24
+                               clear-dists nearer 0))))))
 
 (deftest test-telegraph-does-not-blink
   ;; Calm 3D view: no terminal blink attribute, and the same projection
@@ -551,8 +542,8 @@
                     (new-player 7.5 13.5 (/ (- 0 php/M_PI) 2.0)))
          :checkpoint? true :hide-weapon? true))
 
-(defn- arch-frame [world px2?]
-  (frame->string world (assoc fixture/stats :px2? px2? :linux-console? true :subpixel false) 80 24))
+(defn- arch-frame [world]
+  (frame->string world (assoc fixture/stats :linux-console? true :subpixel false) 80 24))
 
 (defn- arch-cells [frame]
   (let [cells #php[]]
@@ -560,33 +551,30 @@
     cells))
 
 (deftest test-checkpoint-arch-is-visible-over-the-opening-on-approach
-  (foreach [px2? [false true]]
-    (let [frame (arch-frame (checkpoint-arch-world) px2?)]
-      (is (str/contains? frame "\e[43;30m="))
-      (is (str/contains? frame "\e[47;30m=")))))
+  (let [frame (arch-frame (checkpoint-arch-world))]
+    (is (str/contains? frame "\e[43;30m="))
+    (is (str/contains? frame "\e[47;30m="))))
 
 (deftest test-checkpoint-lintel-is-continuous-and-stays-inside-the-scene
-  (foreach [px2? [false true]]
-    (let [cells   (arch-cells (arch-frame (checkpoint-arch-world) px2?))
-          columns (php/array_column cells 2)]
-      (is (php/> (php/count columns) 0))
-      (is (= (php/count columns) (php/count (php/array_unique columns))))
-      (is (= (php/count columns)
-             (inc (- (php/intval (php/max columns)) (php/intval (php/min columns))))))
-      (foreach [cell cells]
-        (is (php/>= (php/intval (php/aget cell 1)) 3))
-        (is (php/< (php/intval (php/aget cell 1)) 22))
-        (is (php/>= (php/intval (php/aget cell 2)) 1))
-        (is (php/<= (php/intval (php/aget cell 2)) 80))))))
+  (let [cells   (arch-cells (arch-frame (checkpoint-arch-world)))
+        columns (php/array_column cells 2)]
+    (is (php/> (php/count columns) 0))
+    (is (= (php/count columns) (php/count (php/array_unique columns))))
+    (is (= (php/count columns)
+           (inc (- (php/intval (php/max columns)) (php/intval (php/min columns))))))
+    (foreach [cell cells]
+      (is (php/>= (php/intval (php/aget cell 1)) 3))
+      (is (php/< (php/intval (php/aget cell 1)) 22))
+      (is (php/>= (php/intval (php/aget cell 2)) 1))
+      (is (php/<= (php/intval (php/aget cell 2)) 80)))))
 
 (deftest test-checkpoint-lintel-yields-to-the-minimap
-  (let [angled (assoc-in (checkpoint-arch-world) [:player :angle] -2.0)]
-    (foreach [px2? [false true]]
-      (let [without-map (arch-frame angled px2?)
-            mapped      (arch-frame (assoc angled :show-map true) px2?)]
-        (is (php/> (php/count (arch-cells without-map)) 0))
-        (is (str/contains? mapped "MAP"))
-        (is (= 0 (php/count (arch-cells mapped))))))))
+  (let [angled      (assoc-in (checkpoint-arch-world) [:player :angle] -2.0)
+        without-map (arch-frame angled)
+        mapped      (arch-frame (assoc angled :show-map true))]
+    (is (php/> (php/count (arch-cells without-map)) 0))
+    (is (str/contains? mapped "MAP"))
+    (is (= 0 (php/count (arch-cells mapped))))))
 
 (deftest test-checkpoint-arch-is-hidden-behind-walls-and-outside-the-approach
   (let [base    (checkpoint-arch-world)
@@ -594,10 +582,9 @@
         turned  (assoc-in base [:player :angle] (/ php/M_PI 2.0))
         passed  (assoc-in base [:player :y] 10.75)]
     (foreach [world [(assoc base :checkpoint? false) blocked turned passed]]
-      (foreach [px2? [false true]]
-        (let [frame (arch-frame world px2?)]
-          (is (not (str/contains? frame "\e[43;30m=")))
-          (is (not (str/contains? frame "\e[47;30m="))))))))
+      (let [frame (arch-frame world)]
+        (is (not (str/contains? frame "\e[43;30m=")))
+        (is (not (str/contains? frame "\e[47;30m=")))))))
 
 (defn- plain-compass [world]
   (php/preg_replace "/\\e\\[[0-9;]*[A-Za-z]/" ""
@@ -693,8 +680,8 @@
   (let [world     (assoc (new-world (:grid (parse-layout l4-layout))
                                     (new-player 21.5 20.5 (/ (- 0 php/M_PI) 2.0))) :level 4)
         distances (php/array_fill 0 80 100.0)
-        visible   (php/implode "" (paint-fortress-clues (buf-mk) world 80 24 distances distances 1 0 80 0 0))
-        covered   (php/implode "" (paint-fortress-clues (buf-mk) world 80 24 distances distances 1 0 0 0 24))]
+        visible   (php/implode "" (paint-fortress-clues (buf-mk) world 80 24 distances distances 0 80 0 0))
+        covered   (php/implode "" (paint-fortress-clues (buf-mk) world 80 24 distances distances 0 0 0 24))]
     (is (str/contains? visible "\e[43;30mS"))
     (is (= "" covered))))
 

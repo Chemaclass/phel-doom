@@ -1,99 +1,19 @@
-;; Overlay paint helpers: every transient visual effect layered onto
-;; the base frame (face, crosshair, vignettes, badges, pistol HUD).
+;; Overlay painters: everything layered onto the 3D scene with absolute cursor
+;; moves (crosshair, vignettes, badges, prompts, HUD strips).
 (ns phel-doom.io.render.paint
   (:require phel-doom.io.render.hud :refer [pack-progress])
-  (:require phel-doom.io.render.buffer :refer [buf-get buf-push])
-  (:require phel-doom.io.render.palette :refer [fg-cache bg-cache])
-  (:require phel-doom.io.render.sprites :refer [sprites-enabled?])
-  (:require phel-doom.io.render.frame-math :refer [sprite-h aggro-distance visuals-for-type enemy-front-visible-at? project-enemy])
-  (:require phel-doom.io.render.weapon-sprites-data :refer [baked-weapons weapon-flashes])
+  (:require phel-doom.io.render.buffer :refer [buf-push])
+  (:require phel-doom.io.render.frame-math :refer [enemy-front-visible-at? head-row project-enemy])
   (:require phel-doom.core.engine :refer [proj-dist])
-  (:require phel-doom.core.projection :refer [wall-px project-height weapon-bob-rows weapon-bob-cols])
+  (:require phel-doom.core.projection :refer [project-height])
   (:require phel-doom.core.format :refer [format-duration])
   (:require phel-doom.core.map :refer [find-door-cell])
   (:require phel-doom.core.level :refer [config-for])
   (:require phel-doom.core.state :refer [max-lives])
   (:require phel-doom.core.settings :refer [hud-glyph]))
 
-;; Each fn appends one logical UI overlay to the `parts` PHP-array via
-;; absolute cursor positioning. `frame->string` (in render/main) composes
-;; the base raycast frame then calls these in order; keeping each overlay
-;; as its own public fn makes it independently testable.
-
-;; All paint-* helpers below take a `parts` PHP-array, append their
-;; absolute-positioned ANSI escapes via php/array_push, and RETURN
-;; the array. PHP arrays are pass-by-value at fn boundaries, so the
-;; caller MUST rebind parts to the returned value; otherwise the
-;; mutations stay local to the helper and the overlay never shows.
-;; (Painfully learned: missing pistol, missing hearts HUD.)
-
-;; =====================================================================
-;; § Enemy overlays (face, lights)
-;; =====================================================================
-
-(defn paint-face-overlay
-  "At each visible alive enemy's centre column paint that enemy's
-   catalog face glyph at the upper-third of the sprite. Two modes:
-     - d < aggro-distance → :face-attack telegraph
-     - else               → resting :face (alternates with :face-alt
-                            on the global face-phase beat)
-
-   The decorative jump-scare glyph swap (a hardware-blink SGR-5 skull
-   painted during the `:scare-secs` window) was removed for a calmer
-   3D view: it carried no information the resting / attack faces don't
-   already, and the blink read as a random strobe.
-
-   `edists` (nearest enemy depth per column, built during the zone
-   pass) gates the glyph so a face behind a closer sprite doesn't bleed
-   through — same fix as the grounding shadow (issue #91).
-
-   `sc` is the render pixel scale: `vw`/`vh`/`dists`/`edists` live in
-   SCENE cells, so the emitted terminal coordinates multiply by `sc`
-   (1 = full detail, identity; 2 = pixel-doubled scene).
-
-   `pr` (scene rows, default 0) is the look up/down horizon shear: the
-   sprite body shifts by `pr` in the base frame, so the face glyph adds
-   the same `pr` to stay pinned to the head. pr=0 keeps the overlay
-   exactly where it was.
-
-   `enemy-projs` is the caller's already-projected/sorted enemy list:
-   frame->string projects every enemy once for the zone
-   pass, so this fn reuses that same vector instead of re-running
-   `collect-enemy-projs` a second time. The caller MUST pass a bundle
-   built with the same `vw` this fn receives (full-width at full
-   detail; a fresh svw-width bundle in pixel-doubled mode, since the
-   zone pass's bundle is projected at the FULL terminal width) so the
-   :col values line up with the `vw`-scoped bounds check below.
-
-   The face tracks the sprite's feet anchor on flat ground: the feet row
-   is `round(vh/2 + 0.5 * wall-px(proj-dist, d)) + pr`, and the face glyph
-   paints at the sprite's upper third (`feet-row - h + h/6`) so it sits on
-   the standing body."
-  [parts enemy-projs stats vw vh dists edists face-phase ^int sc & [pr-arg]]
-  (let [pitch-offset (or pr-arg 0)]
-    (doseq [proj enemy-projs]
-      (let [col         (:col proj)
-            d           (:dist proj)
-            visuals     (visuals-for-type (:type proj) stats)
-            face        (get visuals :face)
-            face-alt    (or (get visuals :face-alt) face)
-            face-attack (get visuals :face-attack)
-            idle        (if (php/> face-phase 0.0) face face-alt)
-            glyph       (cond
-                          (and face-attack (php/< d aggro-distance)) face-attack
-                          :else                                      idle)]
-        (when (and glyph
-                   (php/>= col 0)
-                   (php/< col vw)
-                   (enemy-front-visible-at? d col dists edists))
-          (let [h        (sprite-h vh d 1.0)
-                feet-row (php/+ (php/intval (php/round (php/+ (php// vh 2.0) (php/* 0.5 (wall-px proj-dist d))))) pitch-offset)
-                face-row (php/+ (php/- feet-row h) (php/intdiv h 6))]
-            (when (and (php/>= face-row 1) (php/<= face-row vh))
-              (buf-push parts
-                        (str "\e[" (php/* sc face-row) ";"
-                             (php/+ (php/* sc col) 1) "H" glyph))))))))
-  parts)
+;; Each painter takes the `parts` buffer, appends its escapes and returns it.
+;; PHP arrays pass by value, so a caller has to use the returned buffer.
 
 ;; =====================================================================
 ;; § HUD cues (crosshair, prompts, doors, blood)
@@ -120,10 +40,8 @@
    the player with no aim indicator. With the mouse off, `:off` keeps hiding
    the idle reticle as before (the hit-marker still flashes on a hit).
 
-   `center-bg` is the SGR-only prefix of the cell currently under the
-   reticle (the wall/door body shade at the reticle column). Painting the
-   `+` on that BG keeps the cell's real colour visible underneath instead of
-   clobbering it with the terminal default."
+   `center-bg` is the background escape of the pixel under the reticle, so the
+   `+` does not sit in a box of its own colour."
   [parts stats vw vh center-bg]
   (let [firing?  (php/> (or (get stats :fire-anim) 0.0) 0.0)
         ;; Reticle cell (0-based) the mouse moved to, or the fixed centre
@@ -277,7 +195,7 @@
 
 (def blood-drop-codes
   "256-color codes for the 3-row blood-drop tail: bright -> mid -> dim
-   red. Same red gradient family as shade-table-blood."
+   red."
   [196 124 52])
 
 (defn paint-blood-drops
@@ -449,7 +367,7 @@
 
 (defn paint-checkpoint-arch
   "Project the striped lintel across the checkpoint opening on its south approach."
-  [parts world ^int vw ^int vh dists edists ^int scale ^int pitch-offset mini-left mini-top mini-bottom]
+  [parts world ^int vw ^int vh dists nearest ^int shear mini-left mini-top mini-bottom]
   (let [player   (:player world)
         last-col #php[-1]]
     (when (and (:checkpoint? world) (php/> (:y player) 11.0) (php/< (php/sin (:angle player)) 0.0))
@@ -458,19 +376,21 @@
               col  (if proj (:col proj) -1)
               dist (if proj (:dist proj) 0.0)
               row  (if proj
-                     (php/+ 1 pitch-offset (php/intval (php/floor (project-height proj-dist vh dist 0.5 1.0))))
+                     (php/+ 1 shear (php/intval (php/floor (project-height proj-dist vh dist 0.5 1.0))))
                      -1)]
           (when (and (php/!== col (php/aget last-col 0))
                      (php/>= col 0) (php/< col vw)
                      (php/>= row 3) (php/< row (php/- vh 1))
                      (or (php/< col mini-left) (php/< row (php/+ mini-top 1)) (php/> row (php/+ mini-bottom 1)))
-                     (enemy-front-visible-at? dist (php/intdiv col scale) dists edists))
+                     (enemy-front-visible-at? dist col dists nearest))
             (buf-push parts (str "\e[" row ";" (php/+ col 1) "H" (:paint stone) "\e[0m"))
             (php/aset last-col 0 col))))))
   parts)
 
 (defn paint-fortress-clues
-  [parts world ^int vw ^int vh dists edists ^int scale ^int pitch-offset mini-left mini-top mini-bottom]
+  "Letters on the level 4 landmarks that give its clues, where the player can see
+   them and the minimap is not in the way."
+  [parts world ^int vw ^int vh dists nearest ^int shear mini-left mini-top mini-bottom]
   (when (and (= 4 (:level world)) (not (:endless world)) (not (:custom? world)))
     (foreach [clue (:clues (config-for 4))]
       (let [[x y] (:at clue)
@@ -478,13 +398,13 @@
             col   (if proj (:col proj) -1)
             dist  (if proj (:dist proj) 0.0)
             row   (if proj
-                    (php/- (php/+ 1 pitch-offset (php/intval (php/floor (project-height proj-dist vh dist 0.5 0.5)))) 2)
+                    (php/- (php/+ 1 shear (php/intval (php/floor (project-height proj-dist vh dist 0.5 0.5)))) 2)
                     -1)]
         (when (and (= 0 (get-in (:grid world) [y x]))
                    (php/>= col 0) (php/< col vw)
                    (php/>= row 3) (php/< row (php/- vh 1))
                    (or (php/< col mini-left) (php/< row (php/+ mini-top 1)) (php/> row (php/+ mini-bottom 1)))
-                   (enemy-front-visible-at? dist (php/intdiv col scale) dists edists))
+                   (enemy-front-visible-at? dist col dists nearest))
           (buf-push parts (str "\e[" row ";" (php/+ col 1) "H"
                                (if (= :sign (:kind clue)) "\e[43;30mS" "\e[46;30mT")
                                "\e[0m"))))))
@@ -1004,43 +924,19 @@
   parts)
 
 (defn paint-enemy-hp-flashes
-  "Float the remaining HP digit above an enemy's head for the brief
-   `:hit-flash-secs` window after each non-killing hit. Skips dead
-   enemies and 1-HP enemies (where any hit is a kill anyway, so the
-   number would always be 0 the moment it appeared). Bright yellow
-   on a dark BG so the digit reads against any sprite zone behind
-   it. `pr` (rows, default 0) is the look up/down horizon shear at full
-   resolution, added so the digit tracks the pitched sprite head.
-
-   `enemy-projs` is the caller's already-projected/sorted enemy list
-   (same bundle `paint-face-overlay` takes): this fn used to
-   call `project-enemy` a SECOND time per hit-flashing enemy even though
-   frame->string's zone pass already projected every alive enemy at the
-   same full `vw`. `project-enemy-pd` now carries `:lives` / `:max-lives`
-   / `:hit-flash-secs` on every projection (computed there at zero extra
-   cost), so this fn filters the shared bundle instead of re-projecting.
-   Same `vw`, same pure projection; enemies now paint in the bundle's
-   back-to-front order (was `(:enemies world)` list order - only
-   observable if two flashing enemies land on the same cell).
-
-   The digit tracks the sprite's feet anchor on flat ground: the feet row
-   is `round(vh/2 + 0.5 * wall-px(proj-dist, d)) + pr`, and the digit
-   floats one row above the head (`feet-row - h - 1`)."
-  [parts enemy-projs vw vh & [pr-arg]]
-  (let [pitch-offset (or pr-arg 0)]
-    (doseq [proj enemy-projs]
-      (when (and (php/> (or (:lives proj) 0) 0)
-                 (php/> (or (:max-lives proj) 1) 1)
-                 (php/> (or (:hit-flash-secs proj) 0.0) 0.0))
-        (let [col      (:col proj)
-              d        (:dist proj)
-              h        (sprite-h vh d 1.0)
-              feet-row (php/+ (php/intval (php/round (php/+ (php// vh 2.0) (php/* 0.5 (wall-px proj-dist d))))) pitch-offset)
-              row      (php/max 1 (php/- (php/- feet-row h) 1))]
-          (when (and (php/>= col 1) (php/<= col vw))
-            (buf-push parts
-                      (str "\e[" row ";" col "H\e[40;38;5;226;1m"
-                           (:lives proj) "\e[0m")))))))
+  "Float the remaining HP digit over an enemy for the `:hit-flash-secs` after
+   each non-killing hit. One-HP enemies never show one. `projs` is the frame's
+   enemy projection list, `shear` the horizon shift in terminal rows."
+  [parts projs ^int vw ^int vh ^int shear]
+  (foreach [proj projs]
+    (when (and (php/> (or (:lives proj) 0) 0)
+               (php/> (or (:max-lives proj) 1) 1)
+               (php/> (or (:hit-flash-secs proj) 0.0) 0.0))
+      (let [col (:col proj)]
+        (when (and (php/>= col 1) (php/<= col vw))
+          (buf-push parts
+                    (str "\e[" (head-row vh (:dist proj) (or (:scale proj) 1.0) shear) ";" col
+                         "H\e[40;38;5;226;1m" (:lives proj) "\e[0m"))))))
   parts)
 
 (def telegraph-sgr
@@ -1049,65 +945,24 @@
   "\e[40;1;38;5;226m")
 
 (defn paint-attack-telegraphs
-  "Steady `!` one row above the head of every enemy mid-windup (#457).
+  "Steady `!` over the head of every enemy mid-windup (#457): 0.3-0.8 s in
+   which the player can read the attack and step aside.
 
-   A caster freezes for its 0.6-0.8s `:attacking` window before the bolt
-   launches, and a melee monster for 0.3-0.8s before the swing - the
-   whole point being that the player can read it and strafe. In sprite
-   mode there was nothing to read: the billboard is one baked frame and
-   `paint-face-overlay` is skipped, so a far cacodemon about to fire
-   looked exactly like a dormant one.
-
-   Held for the whole windup with no pulse (calm 3D view), in the same
-   warning amber the low-ammo and reload nags use, on a dark BG so it
-   reads against any sprite behind it.
-
-   Amber rather than the enemy's own head colour, which is what this
-   painted first: those colours come from the glyph era and have no
-   relationship to the Freedoom sprite drawn today - a cacodemon's
-   catalog head is bright cyan while its sprite is red, so the mark read
-   as information rather than a warning, and differently per monster. One
-   colour is one thing to learn.
-
-   Depth-gated by `enemy-front-visible-at?` exactly like the face glyph:
-   `collect-enemy-projs` projects every alive enemy in the frustum with
-   no occlusion test, so without the gate an enemy winding up BEHIND a
-   wall would float an `!` over that wall - a free wallhack pointing at
-   the next ambush.
-
-   Scene-space contract matches `paint-face-overlay`: `vw` / `vh` /
-   `dists` / `edists` / `pr` are scene cells and `sc` is the render pixel
-   scale applied to the emitted terminal coordinates, so the caller
-   passes a bundle projected at the same `vw` AND the same projection
-   numerator the scene cast with (`collect-enemy-projs-pd`).
-
-   Two overlaps are deliberate. A wounded attacker's HP digit targets the
-   same cell; this pass paints later, so the `!` wins for the windup and
-   the digit resumes after it - the wind-up is the more urgent read. And
-   a point-blank attacker's mark can land on HUD row 1 or 2: hiding the
-   cue on the enemy about to hit you would be worse than one transient
-   cell of compass."
-  [parts enemy-projs stats ^int vw ^int vh dists edists ^int sc & [pr-arg]]
-  (let [pitch-offset (or pr-arg 0)]
-    (doseq [proj enemy-projs]
-      (when (and (= :attacking (:state proj))
-                 (php/> (or (:lives proj) 0) 0))
-        (let [col (:col proj)
-              d   (:dist proj)]
-          (when (and (php/>= col 0)
-                     (php/< col vw)
-                     (enemy-front-visible-at? d col dists edists))
-            ;; `:scale` matters here where it does not for the face glyph:
-            ;; the cyberdemon's billboard is 2x tall, so a 1.0 height would
-            ;; put the mark on its chest in the one fight where reading the
-            ;; windup matters most.
-            (let [h        (sprite-h vh d (or (:scale proj) 1.0))
-                  feet-row (php/+ (php/intval (php/round (php/+ (php// vh 2.0) (php/* 0.5 (wall-px proj-dist d))))) pitch-offset)
-                  row      (php/- (php/- feet-row h) 1)]
-              (when (and (php/>= row 1) (php/<= row vh))
-                (buf-push parts
-                          (str "\e[" (php/* sc row) ";" (php/+ (php/* sc col) 1)
-                               "H" telegraph-sgr "!\e[0m")))))))))
+   One warning amber for every monster, on a dark background so it shows
+   against any sprite. `dists` and `nearest` (wall and nearest-enemy depth per
+   terminal column) keep it from floating over a wall and giving away an
+   ambush. Paints after the HP digit, so the warning wins the shared cell."
+  [parts projs ^int vw ^int vh dists nearest ^int shear]
+  (foreach [proj projs]
+    (when (and (= :attacking (:state proj))
+               (php/> (or (:lives proj) 0) 0))
+      (let [col (:col proj)]
+        (when (and (php/>= col 0)
+                   (php/< col vw)
+                   (enemy-front-visible-at? (:dist proj) col dists nearest))
+          (buf-push parts
+                    (str "\e[" (head-row vh (:dist proj) (or (:scale proj) 1.0) shear) ";" (php/+ col 1)
+                         "H" telegraph-sgr "!\e[0m"))))))
   parts)
 
 (defn paint-hearts-hud
@@ -1152,313 +1007,3 @@
                    (if god? "\e[40;93;1m GOD " "")
                    "\e[0m")))
   parts)
-
-(def reload-max-drop
-  "Peak rows the pistol drops below its rest position mid-reload. The
-   sprite is 6 rows tall, so 5 leaves a sliver of muzzle visible at
-   the deepest dip — enough to communicate 'gun is down' without
-   blanking the bottom of the screen entirely."
-  5)
-
-(def recoil-max-up
-  "Peak rows the gun kicks UP per shot. Replaces the old camera-tilt
-   (which moved the whole 3D view); only the gun sprite bounces now. A
-   2-row kick was too subtle to read at a glance, so the snap is bigger
-   and clearly visible while still settling back in the fire window."
-  5)
-
-(defn- recoil-offset
-  "Negative row delta (pistol rises) from :fire-anim. Sine curve so
-   the kick peaks mid-window and lands back at rest. 0 when no shot
-   is in progress."
-  [stats]
-  (let [t (or (get stats :fire-anim) 0.0)
-        d (or (get stats :fire-anim-duration) 0.0)]
-    (if (or (php/<= t 0.0) (php/<= d 0.0))
-      0
-      (let [progress (php/max 0.0 (php/min 1.0 (php/- 1.0 (php// t d))))]
-        (php/intval (php/round (php/* recoil-max-up
-                                      (php/sin (php/* progress php/M_PI)))))))))
-
-(defn- reload-offset
-  "Map a stats map to a row offset for the pistol sprite this frame.
-   0 when no reload is in progress; otherwise rises smoothly to
-   `reload-max-drop` at the midpoint of the reload window and falls
-   back to 0 as the reload completes. Sin curve gives a natural
-   drop-hold-raise without piecewise branches."
-  [stats]
-  (let [cd  (or (get stats :reload-cooldown) 0.0)
-        dur (or (get stats :reload-duration) 0.0)]
-    (if (or (php/<= cd 0.0) (php/<= dur 0.0))
-      0
-      (let [progress (php/max 0.0 (php/min 1.0 (php/- 1.0 (php// cd dur))))]
-        (php/intval (php/round (php/* reload-max-drop
-                                      (php/sin (php/* progress php/M_PI)))))))))
-
-(defn paint-pistol-hud
-  "FPS-style pistol sprite centre-bottom + muzzle flash when firing.
-
-   Each row's BG is taken from `floor-gradient` (trim trailing glyph
-   to leave the SGR prefix) so the half-block glyphs (▐ ▌ ▄) have
-   their transparent halves fall on the floor colour instead of the
-   terminal default (which on some iTerm2 themes is light/white and
-   draws a halo around the silhouette).
-
-   While `:reload-cooldown` is positive, the entire sprite is shifted
-   down by `reload-offset` rows so the gun visibly drops out of view
-   and rises back up over the reload window — rows that would land
-   past `vh` are clipped per-row so they don't wrap or trample the
-   HUD beneath."
-  [parts stats vw vh floor-gradient]
-  (when (php/>= vh 6)
-    (let [cc          (php/+ (php/intdiv vw 2) 1)
-          reload-drop (reload-offset stats)
-          ;; Recoil shifts the sprite UP (negative row delta) on every
-          ;; shot. Combined with the reload drop so a fire mid-reload
-          ;; just nudges the in-flight reload position.
-          recoil      (recoil-offset stats)
-          shift       (php/- reload-drop recoil)
-          row-bg      (fn [r]
-                        (let [cell (buf-get floor-gradient r)]
-                          (php/mb_substr cell 0
-                                         (php/max 0 (php/- (php/mb_strlen cell) 1)))))
-          ;; Render one pistol row only if the shifted row still fits
-          ;; on screen. Returns the cursor + paint string or "" when
-          ;; the row has slid below the viewport or above row 1.
-          paint-row   (fn [base-row col bg-row sgr glyphs]
-                        (let [r (php/+ base-row shift)]
-                          (if (or (php/> r vh) (php/< r 1))
-                            ""
-                            (str "\e[" r ";" col "H" (row-bg bg-row) sgr glyphs))))
-          ;; Per-weapon palette comes from weapons/weapons :palette.
-          ;; Falls back to the pistol scheme when no weapon spec is
-          ;; passed (e.g. legacy test fixtures). Same 6-slot sprite
-          ;; geometry for every weapon; only the SGRs swap so each
-          ;; weapon reads with its own colour at a glance.
-          palette     (or (get stats :palette)
-                          {:muzzle    "\e[1;38;5;250m"
-                           :slide     "\e[1;38;5;233m"
-                           :slide-dim "\e[1;38;5;232m"
-                           :frame     "\e[1;38;5;232m"
-                           :grip-hi   "\e[1;38;5;166m"
-                           :grip-lo   "\e[1;38;5;130m"})
-          muzzle      (:muzzle    palette)
-          slide       (:slide     palette)
-          slide-dim   (:slide-dim palette)
-          frame       (:frame     palette)
-          grip-hi     (:grip-hi   palette)
-          grip-lo     (:grip-lo   palette)]
-      ;; Gradient indices are 0-based for vh rows; cursor positions are
-      ;; 1-based. Per-weapon SILHOUETTE dispatches on :weapon so each
-      ;; weapon reads by SHAPE, not just colour: the pistol is a narrow
-      ;; single barrel; the shotgun a wide double-barrel; the chaingun a
-      ;; spaced rotary cluster; the chainsaw a toothed blade over an
-      ;; engine (no barrel); the BFG a
-      ;; bulky cannon with a glowing aperture; the incinerator a thin
-      ;; nozzle over a fat fuel tank; the rocket a straight round tube.
-      (let [weapon (or (get stats :weapon) :pistol)
-            rows
-            (cond
-              (php/=== weapon :shotgun)
-              (str
-               (paint-row (php/- vh 5) (php/- cc 1) (php/- vh 6) muzzle    "▄▄▄▄▄▄")
-               (paint-row (php/- vh 4) (php/- cc 2) (php/- vh 5) slide     "▐██████▌")
-               (paint-row (php/- vh 3) (php/- cc 2) (php/- vh 4) slide     "▐████████▌")
-               (paint-row (php/- vh 2) (php/- cc 3) (php/- vh 3) slide-dim "▐██████████▌")
-               (paint-row (php/- vh 1) (php/- cc 3) (php/- vh 2) frame
-                          (str "▐█" grip-hi "▓▓▓▓▓▓▓▓" frame "█▌"))
-               (paint-row vh           (php/- cc 2) (php/- vh 1) grip-lo "▐▓▓▓▓▓▓▓▓▌"))
-
-              (php/=== weapon :chaingun)
-              (str
-               (paint-row (php/- vh 5) cc           (php/- vh 6) muzzle    "▄ ▄ ▄")
-               (paint-row (php/- vh 4) (php/- cc 2) (php/- vh 5) slide     "▐██████▌")
-               (paint-row (php/- vh 3) (php/- cc 3) (php/- vh 4) slide     "▐████████▌")
-               (paint-row (php/- vh 2) (php/- cc 3) (php/- vh 3) slide-dim "▐██████████▌")
-               (paint-row (php/- vh 1) (php/- cc 3) (php/- vh 2) frame
-                          (str "▐█" grip-hi "▓▓▓▓▓▓▓▓" frame "█▌"))
-               (paint-row vh           (php/- cc 2) (php/- vh 1) grip-lo "▐▓▓▓▓▓▓▓▓▌"))
-
-              ;; Chainsaw: no barrel. Toothed blade up top, light chain
-              ;; bar, then the engine block + handle.
-              (php/=== weapon :chainsaw)
-              (str
-               (paint-row (php/- vh 5) (php/- cc 3) (php/- vh 6) muzzle    "◣◢◣◢◣◢◣")
-               (paint-row (php/- vh 4) (php/- cc 3) (php/- vh 5) slide-dim "▐░░░░░░░▌")
-               (paint-row (php/- vh 3) (php/- cc 2) (php/- vh 4) slide     "▐██████▌")
-               (paint-row (php/- vh 2) (php/- cc 3) (php/- vh 3) slide     "▐████████▌")
-               (paint-row (php/- vh 1) (php/- cc 3) (php/- vh 2) frame
-                          (str "▐█" grip-hi "▓▓▓▓▓▓" frame "█▌"))
-               (paint-row vh           (php/- cc 2) (php/- vh 1) grip-lo "▐▓▓▓▓▓▓▌"))
-
-              ;; BFG: bulky cannon, wide glowing aperture + lit core.
-              (php/=== weapon :bfg)
-              (str
-               (paint-row (php/- vh 5) (php/- cc 4) (php/- vh 6) muzzle    "▟██████▙")
-               (paint-row (php/- vh 4) (php/- cc 4) (php/- vh 5) slide     "▐██████████▌")
-               (paint-row (php/- vh 3) (php/- cc 4) (php/- vh 4) slide
-                          (str "▐██" muzzle "▓▓▓▓" slide "██▌"))
-               (paint-row (php/- vh 2) (php/- cc 4) (php/- vh 3) slide-dim "▐██████████▌")
-               (paint-row (php/- vh 1) (php/- cc 3) (php/- vh 2) frame
-                          (str "▐█" grip-hi "▓▓▓▓▓▓▓" frame "█▌"))
-               (paint-row vh           (php/- cc 2) (php/- vh 1) grip-lo "▐▓▓▓▓▓▌"))
-
-              ;; Incinerator: thin nozzle over a fat round fuel tank.
-              (php/=== weapon :incinerator)
-              (str
-               (paint-row (php/- vh 5) cc           (php/- vh 6) muzzle    "╤═")
-               (paint-row (php/- vh 4) (php/- cc 1) (php/- vh 5) slide     "▐███▌")
-               (paint-row (php/- vh 3) (php/- cc 2) (php/- vh 4) slide     "▐██████▌")
-               (paint-row (php/- vh 2) (php/- cc 3) (php/- vh 3) slide-dim "▐████████▌")
-               (paint-row (php/- vh 1) (php/- cc 2) (php/- vh 2) frame
-                          (str "▐█" grip-hi "▓▓▓▓" frame "█▌"))
-               (paint-row vh           (php/- cc 2) (php/- vh 1) grip-lo "▐▓▓▓▓▌"))
-
-              ;; Rocket launcher: a straight uniform tube with a rounded
-              ;; bore, no taper.
-              (php/=== weapon :rocket)
-              (str
-               (paint-row (php/- vh 5) (php/- cc 2) (php/- vh 6) muzzle    "▗▄▄▄▄▖")
-               (paint-row (php/- vh 4) (php/- cc 2) (php/- vh 5) slide     "▐██████▌")
-               (paint-row (php/- vh 3) (php/- cc 2) (php/- vh 4) slide     "▐██████▌")
-               (paint-row (php/- vh 2) (php/- cc 2) (php/- vh 3) slide-dim "▐██████▌")
-               (paint-row (php/- vh 1) (php/- cc 2) (php/- vh 2) frame
-                          (str "▐█" grip-hi "▓▓▓▓" frame "█▌"))
-               (paint-row vh           (php/- cc 1) (php/- vh 1) grip-lo "▐▓▓▓▓▌"))
-
-              :else
-              (str
-               (paint-row (php/- vh 5) (php/+ cc 1) (php/- vh 6) muzzle    "▄▄")
-               (paint-row (php/- vh 4) cc           (php/- vh 5) slide     "▐██▌")
-               (paint-row (php/- vh 3) (php/- cc 1) (php/- vh 4) slide     "▐████▌")
-               (paint-row (php/- vh 2) (php/- cc 2) (php/- vh 3) slide-dim "▐██████▌")
-               (paint-row (php/- vh 1) (php/- cc 2) (php/- vh 2) frame
-                          (str "▐█" grip-hi "▓▓▓▓" frame "█▌"))
-               (paint-row vh           (php/- cc 1) (php/- vh 1) grip-lo "▐▓▓▓▓▌")))]
-        (buf-push parts (str rows "\e[0m")))
-      ;; Muzzle flash suppressed during a reload (drop > 0). Tracks
-      ;; the recoil so the flash hangs above the muzzle through the
-      ;; kick instead of floating in stale screen space.
-      (when (and (php/> (or (get stats :fire-anim) 0.0) 0.0)
-                 (php/=== reload-drop 0))
-        (let [r-top (php/max 1 (php/+ (php/- vh 7) shift))
-              r-bot (php/max 1 (php/+ (php/- vh 6) shift))]
-          (buf-push parts
-                    (str
-                     "\e[" r-top ";" cc "H" (row-bg (php/- vh 8)) "\e[1;93m  ✦  "
-                     "\e[" r-bot ";" cc "H" (row-bg (php/- vh 7)) "\e[1;93m *★* "
-                     "\e[0m"))))))
-  parts)
-
-(defn- floor-row-bg
-  "The floor gradient's SGR-only prefix for screen row index `r` (the
-   cell minus its trailing glyph). Used as the backing colour for the
-   transparent half of a half-lit weapon cell so the gun has no halo."
-  [floor-gradient r]
-  (let [cell (or (buf-get floor-gradient r) "")]
-    (php/mb_substr cell 0 (php/max 0 (php/- (php/mb_strlen cell) 1)))))
-
-(defn- weapon-row-string
-  "Build one half-block sprite row (pixel rows `tb`..`tb+w` over
-   `bb`..`bb+w`) as a single string. Transparent runs collapse to one
-   cursor-forward; a colour SGR is emitted only when it changes from the
-   previous cell, so flat regions cost a handful of bytes. `bg` is the
-   floor prefix for the row (backs a half-lit cell's transparent half).
-   `pf` / `pb` track the fg / bg currently set on the terminal: -2 =
-   none yet, -1 = the floor bg, else an xterm-256 index."
-  [px tb bb w bg]
-  (loop [x 0 acc (php/array) skip 0 pf -2 pb -2]
-    (if (php/>= x w)
-      (php/implode "" acc)
-      (let [top (php/aget px (php/+ tb x))
-            bot (php/aget px (php/+ bb x))]
-        (if (and (php/=== top -1) (php/=== bot -1))
-          (recur (php/+ x 1) acc (php/+ skip 1) pf pb)
-          ;; At least one half is lit. fg = the lit half (top wins when
-          ;; both); bg = bot when both lit, else the floor (-1 sentinel).
-          ;; Every fragment is a string or a pre-baked SGR table entry, so
-          ;; `php/.` lowers the whole cell to one native PHP concatenation
-          ;; instead of a `phel.core/str` call per cell (four of them, on
-          ;; the densest per-frame string path in the renderer).
-          (let [lead  (if (php/> skip 0) (php/. "\e[" skip "C") "")
-                half? (or (php/=== top -1) (php/=== bot -1))
-                nf    (if (php/=== top -1) bot top)
-                nb    (if half? -1 bot)
-                fg    (if (php/=== nf pf) "" (php/aget fg-cache nf))
-                bg'   (cond (php/=== nb pb) ""
-                            (php/=== nb -1) bg
-                            :else           (php/aget bg-cache nb))
-                glyph (if (php/=== top -1) "▄" "▀")]
-            (php/array_push acc (php/. lead bg' fg glyph))
-            (recur (php/+ x 1) acc 0 nf nb)))))))
-
-(defn paint-weapon-sprite
-  "Paint a baked Freedoom viewmodel (`spr` = {:w :h :px}, an xterm-256
-   pixel grid with -1 = transparent) centre-bottom, two pixel rows per
-   half-block cell, anchored at `vh`. Reuses the reload drop + recoil
-   kick so the gun animates on fire. `flash` (or nil) is a muzzle-flash
-   sprite overlaid at the gun's top while firing - the green/blue/fire
-   energy burst for the bfg / plasma / rocket. See weapon-row-string for
-   the per-row byte-saving (cursor-skip + SGR dedup)."
-  [parts stats spr vw vh floor-gradient flash]
-  (let [w       (:w spr)
-        rows    (php/intdiv (:h spr) 2)
-        px      (:px spr)
-        ;; Idle bob/sway (#412): the gun dips + sways on the walk cycle,
-        ;; sharing :bob-phase and the View bob intensity with head-bob.
-        ;; Both settle to 0 at rest, so a standing frame is byte-identical.
-        bob-ph  (or (:bob-phase stats) 0.0)
-        bob-int (get stats :view-bob 0.0)
-        vbob    (weapon-bob-rows bob-ph bob-int vh)
-        hbob    (weapon-bob-cols bob-ph bob-int vw)
-        shift   (php/+ (php/- (reload-offset stats) (recoil-offset stats)) vbob)
-        c0      (php/max 1 (php/min (php/+ (php/- vw w) 1)
-                                    (php/+ (php/+ (php/intdiv (php/- vw w) 2) 1) hbob)))
-        r0      (php/+ (php/- vh rows) 1)]
-    (dotimes [j rows]
-      (let [sr (php/+ r0 j shift)]
-        (when (and (php/<= sr vh) (php/>= sr 1))
-          (let [tb   (php/* (php/* 2 j) w)
-                bb   (php/+ tb w)
-                bg   (floor-row-bg floor-gradient (php/- sr 1))
-                line (weapon-row-string px tb bb w bg)]
-            (buf-push parts (str "\e[" sr ";" c0 "H" line "\e[0m"))))))
-    ;; Muzzle flash burst: sits at the gun's top while firing.
-    (when flash
-      (let [fw    (:w flash)
-            frows (php/intdiv (:h flash) 2)
-            fpx   (:px flash)
-            fc0   (php/max 1 (php/min (php/+ (php/- vw fw) 1)
-                                      (php/+ (php/+ (php/intdiv (php/- vw fw) 2) 1) hbob)))
-            ftop  (php/+ (php/- r0 frows) shift 1)]
-        (dotimes [j frows]
-          (let [sr (php/+ ftop j)]
-            (when (and (php/<= sr vh) (php/>= sr 1))
-              (let [tb   (php/* (php/* 2 j) fw)
-                    bb   (php/+ tb fw)
-                    bg   (floor-row-bg floor-gradient (php/- sr 1))
-                    line (weapon-row-string fpx tb bb fw bg)]
-                (buf-push parts (str "\e[" sr ";" fc0 "H" line "\e[0m")))))))))
-  parts)
-
-(defn paint-weapon-hud
-  "Bottom first-person weapon view. Paints a baked Freedoom sprite when
-   one exists for the active weapon and fits the viewport width; falls
-   back to the hand-built ASCII silhouette otherwise (or when
-   PHEL_DOOM_NO_SPRITES=1)."
-  [parts stats vw vh floor-gradient]
-  (let [wk      (or (get stats :weapon) :pistol)
-        spr     (get baked-weapons wk)
-        firing? (php/> (or (get stats :fire-anim) 0.0) 0.0)
-        ;; Muzzle flash only for the energy / heavy weapons. On the
-        ;; hitscan guns a flash sprite masks the gun's recoil bounce,
-        ;; reading as "the gun stopped animating".
-        energy? (or (= wk :bfg) (= wk :incinerator) (= wk :rocket))
-        flash   (when (and firing? energy?) (get weapon-flashes wk))]
-    (if (and spr (sprites-enabled?) (php/<= (:w spr) vw))
-      (paint-weapon-sprite parts stats spr vw vh floor-gradient flash)
-      (paint-pistol-hud parts stats vw vh floor-gradient))))
-
-;; =====================================================================
-;; § Buffer painters (blood, pickups, projectiles)
-;; =====================================================================

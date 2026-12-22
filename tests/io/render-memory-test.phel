@@ -4,17 +4,13 @@
   (:require phel-doom.io.render.main :refer [frame->string]))
 
 ;; ---------------------------------------------------------------------
-;; The renderer is built out of lazy memos - the half-block cell cache,
-;; the truecolor cell cache, the BG cell cache, the per-width offset
-;; tables, the gradient bundles. Each one trades memory for speed, and
-;; each one is a per-frame leak if its key can keep taking new values:
-;; nothing fails, the game just grows until a long session dies on the
-;; memory limit, which no test and no short play would ever show.
+;; The renderer keeps things between frames: the backdrop, the wall surfaces,
+;; the minimap plan and one ray table per width. A slot whose key keeps taking
+;; new values would grow every frame: nothing fails, the game just dies on the
+;; memory limit after a long session.
 ;;
-;; This walks the player so distances - and therefore fog levels and
-;; colour pairs - keep changing, then asserts the heap stops growing
-;; once the caches are warm. Measured flat at 1130 frames in both
-;; colour modes; the budget below is ~25x the noise seen there.
+;; This walks and turns the player, so distances, fog levels and colour pairs
+;; keep changing, and asserts that the heap stops growing once warm.
 ;; ---------------------------------------------------------------------
 
 (def- warm-frames 30)
@@ -32,11 +28,12 @@
    prove nothing."
   [i]
   (let [p (:player world)]
-    (assoc world :player
+    (assoc world :show-map true :player
            (assoc p
                   :x   (php/+ 11.5 (php/* 0.37 (php/sin (php/* i 0.11))))
                   :y   (php/+ 13.5 (php/* 0.37 (php/cos (php/* i 0.07))))
-                  :dir (php/+ 5.847 (php/* i 0.013))))))
+                  :angle (php/* i 0.013)
+                  :pitch (php/* 0.3 (php/sin (php/* i 0.05)))))))
 
 ;; If you change this test, check it can still FAIL: retain each frame in a
 ;; TOP-LEVEL php-array and confirm it trips (8.2 MB over 400 frames when tried).
@@ -44,18 +41,18 @@
 ;; binding-value position land on an IIFE copy and vanish, so the probe leaks
 ;; nothing and the test passes for the wrong reason. That happened here first.
 
+(defn- walk [video from to]
+  (dofor [i :range [from to]]
+    (frame->string (moving-world i) (merge stats video) 60 20)))
+
 (deftest test-the-render-caches-stop-growing
-  (dofor [i :range [0 warm-frames]]
-    (frame->string (moving-world i) stats 60 20))
-  (let [before (php/memory_get_usage)
-        _      (dofor [i :range [warm-frames (php/+ warm-frames measured-frames)]]
-                 (frame->string (moving-world i) stats 60 20))
-        after  (php/memory_get_usage)
-        grew   (php/- after before)]
-    (is (php/< grew growth-budget-bytes)
-        (str "heap grew " grew " bytes over " measured-frames
-             " moving frames (budget " growth-budget-bytes
-             "). A render memo is keyed by something unbounded."))))
+  (foreach [video [{:quad true :texmip? true} {:quad true :texmip? true :truecolor true}]]
+    (walk video 0 warm-frames)
+    (let [before (php/memory_get_usage)
+          _      (walk video warm-frames (php/+ warm-frames measured-frames))
+          grew   (php/- (php/memory_get_usage) before)]
+      (is (php/< grew growth-budget-bytes)
+          (str "heap grew " grew " bytes over " measured-frames " moving frames under " video)))))
 
 (deftest test-the-probe-actually-varies-the-frame
   ;; Without this, a bug that froze the scene would make the test above

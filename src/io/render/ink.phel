@@ -1,0 +1,149 @@
+;; Colours of the pixel canvas: distance fog, and the SGR fragment that
+;; paints each colour.
+;;
+;; A canvas pixel is an index into the active ink's tables:
+;;   256 colours   the xterm code itself
+;;   truecolor     fog level * 256 + xterm code, so each faded shade keeps
+;;                 its own RGB instead of snapping to a palette entry
+;; Painters and the encoder only ever index the tables, so they are the same
+;; code in both modes. The low byte is the xterm code either way.
+(ns phel-doom.io.render.ink
+  (:require phel-doom.io.render.palette :refer [code-r code-g code-b nearest-256 scale-cube-code]))
+
+(def ramp-first
+  "First code of the 24-step grayscale ramp (232-255)."
+  232)
+
+(def- fog-tinted?
+  (not (php/=== "1" (php/getenv "PHEL_DOOM_FLAT_FOG"))))
+
+(def- fog-rgb
+  ;; 256 colours cannot hold a barely-cool mid-grey: anything bluer than this
+  ;; jumps to cube 95/95/135, which reads as a blue band through far openings.
+  (php/array 112 112 120))
+
+(def- fog-rgb-truecolor
+  ;; Same luminance as `fog-rgb` with the cool bias the palette cannot hold.
+  (php/array 104 110 130))
+
+(def- filmic-norm (php// 2.54 3.16))
+
+(defn- filmic
+  ;; ACES-like tone curve on a 0..1 brightness, normalised so 1 maps to 1.
+  [^float b]
+  (let [num (php/* b (php/+ (php/* 2.51 b) 0.03))
+        den (php/+ (php/* b (php/+ (php/* 2.43 b) 0.59)) 0.14)]
+    (php// (php// num den) filmic-norm)))
+
+(defn- fogged-rgb
+  ;; RGB of `code` at brightness `lit` (1 near, 0 fully fogged).
+  [^int code ^float lit fog]
+  (let [b   (if fog-tinted? (filmic lit) lit)
+        mix (fn [channel ^int i]
+              (let [haze (if fog-tinted? (php/aget fog i) 0)]
+                (php/intval (php/round (php/+ haze (php/* b (php/- (php/aget channel code) haze)))))))]
+    (php/array (mix code-r 0) (mix code-g 1) (mix code-b 2))))
+
+(defn- faded-code [^int code ^float lit]
+  (if (php/< code 16)
+    code
+    (let [rgb     (fogged-rgb code lit fog-rgb)
+          [r g b] [(php/aget rgb 0) (php/aget rgb 1) (php/aget rgb 2)]
+          near    (nearest-256 r g b)]
+      ;; Stone stays on the grey ramp. The haze is a shade off neutral, enough
+      ;; for the nearest code to be a tinted one.
+      (if (php/>= code ramp-first)
+        (php/max ramp-first (php/min 255 (php/+ ramp-first (php/intval (php/round (php// (php/- (php// (php/+ r g b) 3.0) 8.0) 10.0))))))
+        near))))
+
+(defn- luminance [^int r ^int g ^int b]
+  (php/intdiv (php/+ (php/* 299 r) (php/* 587 g) (php/* 114 b)) 1000))
+
+(defn- build-table [^int n f]
+  (let [t (php/array)]
+    (dotimes [i n] (php/aset t i (f i)))
+    t))
+
+(def- palette-levels 24)
+(def- truecolor-levels 64)
+
+(defn- system-sgr
+  ;; Codes 0-15 use the short SGR the 16-colour Linux console understands.
+  [^int code ^int normal ^int bright]
+  (str "\e[" (if (php/< code 8) (php/+ normal code) (php/+ bright (php/- code 8))) "m"))
+
+(def- palette-ink
+  {:levels palette-levels
+   :fade   (build-table palette-levels
+                        (fn [level]
+                          (build-table 256 (fn [code] (faded-code code (php// level (php/- palette-levels 1.0)))))))
+   :fg     (build-table 256 (fn [code] (if (php/< code 16) (system-sgr code 30 90) (str "\e[38;5;" code "m"))))
+   :bg     (build-table 256 (fn [code] (if (php/< code 16) (system-sgr code 40 100) (str "\e[48;5;" code "m"))))
+   :tone   (build-table 256 (fn [code] (luminance (php/aget code-r code) (php/aget code-g code) (php/aget code-b code))))})
+
+(defn- build-truecolor-ink []
+  (let [n    (php/* truecolor-levels 256)
+        rgbs (build-table n (fn [px]
+                              (fogged-rgb (php/% px 256)
+                                          (php// (php/intdiv px 256) (php/- truecolor-levels 1.0))
+                                          fog-rgb-truecolor)))
+        sgr  (fn [prefix] (build-table n (fn [px] (str prefix (php/implode ";" (php/aget rgbs px)) "m"))))]
+    {:levels truecolor-levels
+     :fade   (build-table truecolor-levels
+                          (fn [level] (build-table 256 (fn [code] (php/+ (php/* level 256) code)))))
+     :fg     (sgr "\e[38;2;")
+     :bg     (sgr "\e[48;2;")
+     :tone   (build-table n (fn [px]
+                              (let [rgb (php/aget rgbs px)]
+                                (luminance (php/aget rgb 0) (php/aget rgb 1) (php/aget rgb 2)))))}))
+
+;; 16,384 shades: only built for a player who turns Truecolor on.
+(def- truecolor-ink (delay (build-truecolor-ink)))
+
+(defn ink
+  "Colour tables for one frame:
+     :levels  number of fog levels (level 0 = lost in the haze)
+     :fade    fog level -> xterm code -> pixel
+     :fg :bg  pixel -> SGR fragment
+     :tone    pixel -> luminance (0-255)"
+  [truecolor?]
+  (if truecolor? @truecolor-ink palette-ink))
+
+(defn lit-table
+  "Unfogged code -> pixel table of `ink`."
+  [colours]
+  (php/aget (:fade colours) (php/- (:levels colours) 1)))
+
+;; ---------------------------------------------------------------------
+;; Remaps of a pixel's low byte, its xterm code. The fog level stays, so one
+;; table serves both inks.
+;; ---------------------------------------------------------------------
+
+(defn- darkened
+  ;; Grey steps down the ramp. A cube code scales toward black instead:
+  ;; subtracting from it would jump hue (amber 166 - 16 = green 150).
+  [^int code ^int steps]
+  (if (php/>= code ramp-first)
+    (php/max ramp-first (php/- code steps))
+    (if (php/< code 16)
+      code
+      (scale-cube-code code (php/- 1.0 (php// steps 24.0))))))
+
+(def darken-base
+  "Code remap for the bottom edge of a wall."
+  (build-table 256 (fn [code] (darkened code 16))))
+
+(def darken-shoulder
+  "Code remap for the rows either side of a wall's bottom edge."
+  (build-table 256 (fn [code] (darkened code 8))))
+
+(def darken-lip
+  "Code remap for the top edge of a wall."
+  (build-table 256 (fn [code] (darkened code 5))))
+
+;; Dark to bright red, for the damage wash.
+(def- reds (php/array 16 52 52 88 88 124 124 160 196 203))
+
+(def blood-by-tone
+  "Luminance (0-255) -> xterm red of about that brightness."
+  (build-table 256 (fn [tone] (php/aget reds (php/intdiv (php/* tone 10) 256)))))

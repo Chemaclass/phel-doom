@@ -11,7 +11,7 @@ composer install   # deps + .githooks/pre-commit + .agents/
 composer play      # or: make play
 ```
 
-PHP 8.5 is the floor, locally and in CI. Phel 0.53 and later require it. `composer.lock` is gitignored, so `composer install` resolves `^1.0.0-rc3` to validate the 1.0 release candidate.
+PHP 8.6 is the floor, locally and in CI, because Phel 1.0 requires it. `composer.lock` is gitignored, so `composer install` resolves the newest `^1.0`.
 
 Work with `composer test`. Before a commit, the pre-commit hook runs `composer ci`, the same gate CI runs. Bypass with `git commit --no-verify` only in emergencies.
 
@@ -91,12 +91,13 @@ Write the test before or right after the implementation.
   (php/aget a 0))   ; => nil (the copy was mutated)
 ```
 
-Two fixes:
+Three fixes:
 
 1. Keep the loop inline in the same `let` scope that owns the array.
-2. Let the helper create the array and return it. Callers rebind via `let`.
+2. Let the helper return the array, and use what it returns. The overlay painters in `paint.phel` are threaded this way with `->`.
+3. Tag the parameter `^:by-ref` and call the helper with a local, in statement position. The scene painters write to the pixel canvas this way.
 
-The render layer uses pattern 2 throughout (`compute-wall-shades`, the `paint-*` helpers). `php/aset` inside a `let` binding VALUE can compile to a closure and write to a copy. Mutate in statement position.
+`php/aset` inside a `let` binding VALUE, or in a `foreach` or `cond` that is the last form of a function, can compile to a closure and write to a copy. Mutate in statement position, and end a by-reference helper with `nil`. See [performance.md](performance.md#writing-into-an-array-across-functions).
 
 ### Destructure: `{local-name :keyword}` (Clojure-style)
 
@@ -146,21 +147,20 @@ This broke the options page once: every change applied, then reverted next frame
 
 ### Avoid Phel vectors in hot loops
 
-Phel persistent vectors dispatch polymorphically on every `get`, which is far too slow per cell. Hot paths use php-arrays through compile-time macros in `src/io/render/buffer.phel`:
+Phel persistent vectors dispatch polymorphically on every `get`, which is far too slow per pixel. Hot loops read php-arrays with `php/aget`. The overlay painters append to one with the macros in `src/io/render/buffer.phel`:
 
 ```phel
-(defmacro buf-mk  []      `(php/array))
-(defmacro buf-set [b i v] `(php/aset ~b ~i ~v))
-(defmacro buf-get [b i]   `(php/aget ~b ~i))
+(defmacro buf-mk   []    `(php/array))
+(defmacro buf-push [b v] `(php/apush ~b ~v))
 ```
 
-Call sites read as Phel and compile to plain array ops. Macros are not first-class, and the pass-by-value rule still applies. Outside hot loops, use Phel-native data.
+Macros are not first-class, and the pass-by-value rule still applies. Outside hot loops, use Phel-native data.
 
 ### Hot loops use raw `php/*` ops; everything else uses Phel wrappers
 
 Phel's `+`, `<`, `=` dispatch through `NumericOperations` for `BigInt` / `Ratio`. That cost adds up per ray and per cell.
 
-- **Hot loops** (`cast-frame`, `compute-wall-shades`, per-cell paint): `php/+`, `php/<`, `php/===`.
+- **Hot loops** (`cast-frame`, the painters in `render/scene.phel`, `encode-canvas!`): `php/+`, `php/<`, `php/===`.
 - **Everything else**: `+`, `<`, `=`.
 
 ## Recipes

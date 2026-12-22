@@ -4,7 +4,7 @@
   (:require phel-doom.core.difficulty :refer [spec-for])
   (:require phel-doom.core.enemies    :refer [resists? default-lives-for])
   (:require phel-doom.core.engine     :refer [proj-dist])
-  (:require phel-doom.core.projection :refer [sprite-half-rows wall-px])
+  (:require phel-doom.core.projection :refer [wall-px])
   (:require phel-doom.core.enemy-ai   :refer [apply-pain maybe-start-attack moves? observe sees-player? start-wander target-pos tick-attack tick-pain tick-wander]))
 
 ;; ---------------------------------------------------------------------
@@ -147,28 +147,26 @@
           enemy)))))
 
 (def boss-sprite-scale
-  "Vertical billboard scale for the cyberdemon: it towers 2× taller than
-   the standard catalog (matches `frame-math/project-enemy-pd`). The
-   vertical hit gate reads this so a far boss's bigger sprite is the
-   harder-to-miss target the player sees. Everything else renders at
-   native 1× height."
+  "How many walls tall the cyberdemon stands. Everything else is one wall
+   tall."
   2.0)
 
-(defn- sprite-scale-for
-  "Billboard vertical scale of `enemy` for the hit gate: `boss-sprite-scale`
-   for the cyberdemon, else 1.0. Mirrors the renderer's per-type scale so
-   the vertical hitscan check agrees with the drawn sprite (issue #243)."
+(defn sprite-scale-for
+  "Height of `enemy` in walls. The renderer and the vertical hit gate share it,
+   so a shot connects exactly where the body is drawn (issue #243)."
   [enemy]
   (if (php/=== (:type enemy) :cyber) boss-sprite-scale 1.0))
 
 (defn vertical-hit?
   "True when the screen-centre crosshair is vertically ON the enemy's
    drawn billboard (issue #243). Enemies stand on flat ground, so
-   `feet-row = round(svh/2 + 0.5 * wall-px(proj-dist, dist)) + pr`. The
-   body spans `[feet-row - h, feet-row]` where `h = 2 * sprite-half-rows`.
+   `feet-row = round(svh/2 + 0.5 * wall-px(proj-dist, dist)) + pr`, and the
+   body reaches `sprite-scale-for` walls up from there. Its height is not
+   limited by the screen: up close the picture is cropped, so the crosshair is
+   still on the body.
    The crosshair is at the FIXED centre `svh/2` (it does NOT shear with
    pitch - see `paint-crosshair`), so a shot connects iff
-   `(feet-row - h) <= svh/2 <= feet-row`.
+   `head-row <= svh/2 <= feet-row`.
 
    Because `feet-row` carries the `pr` shear but the crosshair does not,
    looking UP (`pr > 0`) slides the whole sprite DOWN the screen past the
@@ -180,10 +178,11 @@
    against, so the call behaves exactly like the old XY-only hitscan."
   [enemy ^float dist svh ^int pitch-offset]
   (or (nil? svh)
-      (let [feet-row (php/+ (php/intval (php/round (php/+ (php// svh 2.0) (php/* 0.5 (wall-px proj-dist dist))))) pitch-offset)
-            h        (php/intval (php/* 2.0 (sprite-half-rows svh dist (sprite-scale-for enemy))))
+      (let [wall     (wall-px proj-dist dist)
+            feet-row (php/+ (php/intval (php/round (php/+ (php// svh 2.0) (php/* 0.5 wall)))) pitch-offset)
+            head-row (php/- feet-row (php/* (sprite-scale-for enemy) wall))
             cross    (php/intdiv svh 2)]
-        (and (php/<= (php/- feet-row h) cross)
+        (and (php/<= head-row cross)
              (php/<= cross feet-row)))))
 
 (defn target-index
@@ -692,7 +691,7 @@
 (def scare-trigger-dist
   "World-units. When the nearest alive enemy crosses inbound under this
    threshold the render flips to a wide-eyed face for scare-duration.
-   Set well outside aggro-distance (1.8) so the scare lands a beat
+   Set well outside striking range (1.8) so the scare lands a beat
    BEFORE the actual attack telegraph."
   3.5)
 
@@ -873,11 +872,22 @@
 
 (def endless-max-enemies 20)
 
+(def- endless-kinds
+  ;; In the order they join, one more every four waves.
+  [:imp :demon :caco :spectre :revenant])
+
+(defn types-ahead
+  "Every monster type that can still show up in this level. Endless waves bring
+   in new ones as they go."
+  [world]
+  (if (:endless world)
+    endless-kinds
+    (vec (distinct (map :type (:enemies world))))))
+
 (defn endless-enemies [grid player wave difficulty]
   (let [difficulty-spec (spec-for difficulty)
         total           (min endless-max-enemies (max 1 (php/intval (php/round (* (+ 3 wave) (:enemies-mul difficulty-spec))))))
-        kinds           (take (min 5 (+ 1 (php/intdiv (max 0 (- wave 1)) 4)))
-                              [:imp :demon :caco :spectre :revenant])
+        kinds           (take (+ 1 (php/intdiv (max 0 (- wave 1)) 4)) endless-kinds)
         kinds-count     (count kinds)
         hp-bonus        (min 2 (php/intdiv (max 0 (- wave 1)) 8))
         specs           (mapv (fn [i]

@@ -1,0 +1,59 @@
+(ns phel-doom-tests.io.viewmodel-test
+  (:require phel.test :refer [deftest is])
+  (:require phel.string :as str)
+  (:require phel-doom.core.weapons :refer [weapon-order])
+  (:require phel-doom.io.render.ink :refer [ink])
+  (:require phel-doom.io.render.scene :refer [new-view])
+  (:require phel-doom.io.render.viewmodel :refer [paint-text-gun paint-weapon! weapon-sprite]))
+
+(def- view (new-view 100 30 1 0))
+
+(defn- gun-rows [stats]
+  ;; Pixel rows the weapon covers.
+  (let [canvas (php/array_fill 0 (* (:w view) (:h view)) 0)]
+    (paint-weapon! canvas view (weapon-sprite stats 100) stats (ink false))
+    (vec (filter (fn [y] (some (fn [x] (> (php/aget canvas (+ (* y 100) x)) 0)) (range 100))) (range 60)))))
+
+(deftest test-every-weapon-has-a-sprite
+  (foreach [weapon weapon-order]
+    (is (some? (weapon-sprite {:weapon weapon} 100)) (str weapon))))
+
+(deftest test-a-narrow-terminal-falls-back-to-text
+  (is (nil? (weapon-sprite {:weapon :chaingun} 40)))
+  (is (some? (weapon-sprite {:weapon :pistol} 40))))
+
+(deftest test-the-gun-rests-on-the-bottom-edge
+  (let [rows (gun-rows {:weapon :shotgun})]
+    (is (= 59 (last rows)))
+    (is (= 16 (count rows)) "one texel per pixel row")))
+
+(deftest test-recoil-lifts-the-gun-and-a-reload-lowers-it
+  (let [top     (fn [stats] (or (first (gun-rows (merge {:weapon :shotgun} stats))) 60))
+        resting (top {})]
+    (is (< (top {:fire-anim 0.1 :fire-anim-duration 0.2}) resting))
+    (is (> (top {:reload-cooldown 0.1 :reload-duration 0.2}) resting))
+    (is (= resting (top {:fire-anim 0.0 :fire-anim-duration 0.2 :reload-cooldown 0.0 :reload-duration 0.2})))))
+
+(deftest test-only-heavy-weapons-flash
+  ;; Compared with the same kick on a weapon without one.
+  (let [height (fn [weapon] (count (gun-rows {:weapon weapon :fire-anim 0.2 :fire-anim-duration 0.2})))]
+    (foreach [weapon [:bfg :incinerator :rocket]]
+      (is (> (height weapon) 20) (str weapon)))
+    (foreach [weapon [:pistol :shotgun :chaingun]]
+      (is (= 16 (height weapon)) (str weapon)))))
+
+(defn- text-gun [stats vh]
+  (php/implode "" (paint-text-gun (php/array) stats 40 vh (fn [row] (str "<" row ">")))))
+
+(deftest test-the-text-gun-sits-on-the-bottom-rows
+  (let [out (text-gun {:weapon :shotgun} 24)]
+    (foreach [row (range 19 25)]
+      (is (str/contains? out (str "\e[" row ";")) (str "row " row)))
+    (is (str/contains? out "<23>") "over the scene's own background")
+    (is (str/ends-with? out "\e[0m"))))
+
+(deftest test-every-weapon-has-its-own-text-gun
+  (is (= (count weapon-order) (count (set (map (fn [weapon] (text-gun {:weapon weapon} 24)) weapon-order))))))
+
+(deftest test-the-text-gun-needs-six-rows
+  (is (= "" (text-gun {:weapon :pistol} 5))))

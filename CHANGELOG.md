@@ -51,7 +51,11 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 ### Changed
 
-- The game runs on Phel 1.0.0-rc3.
+- The game runs on Phel 1.0 and needs PHP 8.6.
+- The 3D view has twice the horizontal detail, with smoother wall edges and sharper monsters. Distant walls and floor no longer flicker as you move. **Quad detail** and **Texture filter** are now on by default, and an existing settings file switches to them once.
+- Frames take less than half the time to render and send about 40% less data. Large terminals always get full detail.
+- Distant walls have softer outlines. The red flash on the side you were hit fades out towards the centre.
+- **Truecolor** covers walls, doors and monsters too, not only the floor.
 - The Docker image uses PHP 8.6 with `mbstring` for opening banners.
 
 ### Fixed
@@ -62,6 +66,11 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 - The Linux console (`TERM=linux`) distinguishes walls, floors and exits in 16 colours. It skips unsupported escape sequences and defaults to ASCII HUD symbols with sub-pixel rendering off.
 - Linux console mouse look works with gpm. The title screen warns when mouse look is unavailable.
 - `make docker-test` runs as a regular user with a UTF-8 locale and a writable cache.
+- Walls keep their shape up close. They used to be squeezed to fit the screen, and their pattern jumped as you walked.
+- Movement is even. The game dropped fractions of a millisecond every frame, which ran its clock 3% to 5% slow and made equal steps look unequal.
+- A level shot hits a monster standing right in front of you. Its hit area used to sit below the crosshair at point-blank range.
+- Corpses lie on the floor and items stand on it, instead of floating at eye level.
+- The weapon no longer has a coloured outline.
 
 ## [0.21.0] - 2026-10-26
 

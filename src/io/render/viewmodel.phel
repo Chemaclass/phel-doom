@@ -1,0 +1,120 @@
+;; The weapon in the player's hands: a Freedoom sprite on the canvas, or text
+;; art when sprites are off or the terminal is narrower than the sprite.
+(ns phel-doom.io.render.viewmodel
+  (:require phel-doom.core.projection :refer [weapon-bob-cols weapon-bob-rows])
+  (:require phel-doom.io.render.buffer :refer [buf-push])
+  (:require phel-doom.io.render.ink :refer [lit-table])
+  (:require phel-doom.io.render.sprites :refer [paint-sprite! sprites-enabled?])
+  (:require phel-doom.io.render.weapon-sprites-data :refer [baked-weapons weapon-flashes]))
+
+(def reload-max-drop
+  "Terminal rows the gun sinks at the middle of a reload. The text gun is 6
+   rows tall, so 5 leaves a sliver of muzzle on screen."
+  5)
+
+(def recoil-max-up
+  "Terminal rows the gun kicks up per shot."
+  5)
+
+(defn- arc
+  ;; 0 at both ends of a countdown, 1 halfway.
+  [left whole]
+  (if (or (php/<= left 0.0) (php/<= whole 0.0))
+    0.0
+    (php/sin (php/* php/M_PI (php/max 0.0 (php/min 1.0 (php/- 1.0 (php// left whole))))))))
+
+(defn- drop-rows
+  ;; How far the gun sits below its rest position, in fractional rows.
+  [stats]
+  (php/- (php/* reload-max-drop (arc (or (:reload-cooldown stats) 0.0) (or (:reload-duration stats) 0.0)))
+         (php/* recoil-max-up (arc (or (:fire-anim stats) 0.0) (or (:fire-anim-duration stats) 0.0)))))
+
+(defn weapon-sprite
+  "Baked sprite of the weapon in hand, or nil when the text gun should be
+   drawn instead."
+  [stats ^int vw]
+  (let [sprite (get baked-weapons (or (:weapon stats) :pistol))]
+    (when (and sprite (sprites-enabled?) (php/<= (:w sprite) vw))
+      sprite)))
+
+(defn- muzzle-flash [stats]
+  ;; Only the heavy weapons: on the hitscan guns a flash hides the recoil.
+  (when (and (php/> (or (:fire-anim stats) 0.0) 0.0)
+             (contains? #{:bfg :incinerator :rocket} (:weapon stats)))
+    (get weapon-flashes (:weapon stats))))
+
+(defn paint-weapon!
+  "Paint the weapon `sprite` at the bottom centre of the canvas, one texel per
+   terminal column and half row, with recoil, reload dip and walk bob."
+  [^:by-ref canvas view sprite stats colours]
+  (let [{:keys [w h vw vh]} view
+        ;; Nothing in the scene is nearer than the gun.
+        in-front            (php/array_fill 0 w 1.0)
+        fade                (lit-table colours)
+        phase               (or (:bob-phase stats) 0.0)
+        bob                 (or (:view-bob stats) 0.0)
+        cx                  (php/+ (php/* 0.5 vw) (weapon-bob-cols phase bob vw))
+        top                 (php/+ (php/- h (:h sprite))
+                                   (php/* 2.0 (drop-rows stats))
+                                   (weapon-bob-rows phase bob (php/* 2 vh)))]
+    (paint-sprite! canvas view in-front sprite fade cx top (:h sprite) 0.0)
+    (let [flash (muzzle-flash stats)]
+      (when flash
+        (paint-sprite! canvas view in-front flash fade cx (php/+ (php/- top (:h flash)) 2.0) (:h flash) 0.0)))))
+
+;; ---------------------------------------------------------------------
+;; Text gun
+;; ---------------------------------------------------------------------
+
+(def- default-palette
+  {:muzzle    "\e[1;38;5;250m"
+   :slide     "\e[1;38;5;233m"
+   :slide-dim "\e[1;38;5;232m"
+   :frame     "\e[1;38;5;232m"
+   :grip-hi   "\e[1;38;5;166m"
+   :grip-lo   "\e[1;38;5;130m"})
+
+(def- text-guns
+  ;; Six rows from muzzle to grip: [column-offset part text]. The silhouette
+  ;; tells the weapons apart, not only the colour. `{part}` in a text switches
+  ;; colour mid-row.
+  {:shotgun     [[-1 :muzzle "▄▄▄▄▄▄"] [-2 :slide "▐██████▌"] [-2 :slide "▐████████▌"]
+                 [-3 :slide-dim "▐██████████▌"] [-3 :frame "▐█{grip-hi}▓▓▓▓▓▓▓▓{frame}█▌"] [-2 :grip-lo "▐▓▓▓▓▓▓▓▓▓▌"]]
+   :chaingun    [[0 :muzzle "▄ ▄ ▄"] [-2 :slide "▐██████▌"] [-3 :slide "▐████████▌"]
+                 [-3 :slide-dim "▐██████████▌"] [-3 :frame "▐█{grip-hi}▓▓▓▓▓▓▓▓{frame}█▌"] [-2 :grip-lo "▐▓▓▓▓▓▓▓▓▓▌"]]
+   :chainsaw    [[-3 :muzzle "◣◢◣◢◣◢◣"] [-3 :slide-dim "▐░░░░░░░▌"] [-2 :slide "▐██████▌"]
+                 [-3 :slide "▐████████▌"] [-3 :frame "▐█{grip-hi}▓▓▓▓▓▓{frame}█▌"] [-2 :grip-lo "▐▓▓▓▓▓▓▌"]]
+   :bfg         [[-4 :muzzle "▟██████▙"] [-4 :slide "▐██████████▌"] [-4 :slide "▐██{muzzle}▓▓▓▓{slide}██▌"]
+                 [-4 :slide-dim "▐██████████▌"] [-3 :frame "▐█{grip-hi}▓▓▓▓▓▓▓{frame}█▌"] [-2 :grip-lo "▐▓▓▓▓▓▌"]]
+   :incinerator [[0 :muzzle "╤═"] [-1 :slide "▐███▌"] [-2 :slide "▐██████▌"]
+                 [-3 :slide-dim "▐████████▌"] [-2 :frame "▐█{grip-hi}▓▓▓▓{frame}█▌"] [-2 :grip-lo "▐▓▓▓▓▌"]]
+   :rocket      [[-2 :muzzle "▗▄▄▄▄▖"] [-2 :slide "▐██████▌"] [-2 :slide "▐██████▌"]
+                 [-2 :slide-dim "▐██████▌"] [-2 :frame "▐█{grip-hi}▓▓▓▓{frame}█▌"] [-1 :grip-lo "▐▓▓▓▓▌"]]
+   :pistol      [[1 :muzzle "▄▄"] [0 :slide "▐██▌"] [-1 :slide "▐████▌"]
+                 [-2 :slide-dim "▐██████▌"] [-2 :frame "▐█{grip-hi}▓▓▓▓{frame}█▌"] [-1 :grip-lo "▐▓▓▓▓▌"]]})
+
+(defn- coloured [text palette]
+  (php/preg_replace_callback "/\\{([a-z-]+)\\}/" (fn [m] (get palette (keyword (php/aget m 1)))) text))
+
+(defn paint-text-gun
+  "Append the text-art weapon to `parts`. `backing` maps a 0-based terminal row
+   to the background SGR behind the gun, so its half-block edges blend in."
+  [parts stats ^int vw ^int vh backing]
+  (when (php/>= vh 6)
+    (let [centre  (php/+ (php/intdiv vw 2) 1)
+          shift   (php/intval (php/round (drop-rows stats)))
+          palette (or (:palette stats) default-palette)
+          gun     (get text-guns (or (:weapon stats) :pistol) (:pistol text-guns))
+          row-at  (fn [row col text]
+                    (when (and (php/>= row 1) (php/<= row vh))
+                      (php/. "\e[" row ";" (php/max 1 col) "H" (backing (php/- row 1)) text)))]
+      (foreach [[i [offset part text]] (map-indexed vector gun)]
+        (buf-push parts (or (row-at (php/+ (php/- vh 5) i shift) (php/+ centre offset)
+                                    (php/. (get palette part) (coloured text palette)))
+                            "")))
+      (when (and (php/> (or (:fire-anim stats) 0.0) 0.0)
+                 (php/<= (or (:reload-cooldown stats) 0.0) 0.0))
+        (buf-push parts (or (row-at (php/+ (php/- vh 7) shift) centre "\e[1;93m  ✦  ") ""))
+        (buf-push parts (or (row-at (php/+ (php/- vh 6) shift) centre "\e[1;93m *★* ") "")))
+      (buf-push parts "\e[0m")))
+  parts)

@@ -85,7 +85,7 @@ Markdown report:
 - Single >5% data point is signal, not proof. Re-bench before declaring.
 - Cast-phase work → read the `cast-*` rows, not just `frame-*`.
 - The scene is fixed (3 enemies in view, minimap on). A change that only moves
-  something it does not exercise (px2, truecolor, pitch, an empty room) needs a
+  something it does not exercise (truecolor, pitch, an empty room) needs a
   new `defbench` row in the same PR, not a hand-run number.
 - Never change the harness in the PR whose delta it measures: land the harness
   change first, then measure.

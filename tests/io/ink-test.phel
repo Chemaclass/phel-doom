@@ -1,0 +1,67 @@
+(ns phel-doom-tests.io.ink-test
+  (:require phel.test :refer [deftest is])
+  (:require phel-doom.io.render.ink :refer [blood-by-tone darken-base darken-lip darken-shoulder ink lit-table])
+  (:require phel-doom.io.render.palette :refer [code-r code-g code-b]))
+
+(def- palette (ink false))
+(def- truecolor (ink true))
+
+(defn- shade [colours level code]
+  (php/aget (php/aget (:fade colours) level) code))
+
+(deftest test-unfogged-colours-are-the-source-colours
+  (is (every? (fn [code]
+                (<= (php/abs (- (php/aget (:tone palette) code)
+                                (php/aget (:tone palette) (php/aget (lit-table palette) code))))
+                    5))
+              (range 16 256)))
+  (is (every? (fn [code] (= code (php/aget (lit-table palette) code))) (range 232 256))
+      "stone keeps its exact code"))
+
+(deftest test-stone-stays-on-the-grey-ramp-in-fog
+  (foreach [level (range (:levels palette))]
+    (is (every? (fn [code] (<= 232 (shade palette level code) 255)) (range 232 256)))))
+
+(deftest test-fog-converges-on-one-haze
+  (foreach [colours [palette truecolor]]
+    (let [tones  (fn [level] (vec (map (fn [code] (php/aget (:tone colours) (shade colours level code))) [232 240 248 255])))
+          spread (fn [level] (- (apply max (tones level)) (apply min (tones level))))]
+      (is (< (spread 0) (spread (php/intdiv (:levels colours) 2)) (spread (- (:levels colours) 1)))
+          "contrast shrinks with distance")
+      (is (< 60 (first (tones 0))) "the far end is haze, not black"))))
+
+(deftest test-truecolor-fog-is-finer-and-cooler
+  (is (> (:levels truecolor) (:levels palette)))
+  (let [haze (php/explode ";" (php/substr (php/aget (:bg truecolor) (shade truecolor 0 244)) 7 -1))]
+    (is (> (php/intval (php/aget haze 2)) (php/intval (php/aget haze 0))) "blue over red")))
+
+(deftest test-truecolor-near-shades-match-the-palette-colour
+  (foreach [code [52 130 196 240 255]]
+    (is (= (str "\e[48;2;" (php/aget code-r code) ";" (php/aget code-g code) ";" (php/aget code-b code) "m")
+           (php/aget (:bg truecolor) (php/aget (lit-table truecolor) code))))))
+
+(deftest test-system-colours-use-the-short-escape
+  ;; The Linux console has 16 colours and does not read 38;5;n.
+  (is (= "\e[37m" (php/aget (:fg palette) 7)))
+  (is (= "\e[91m" (php/aget (:fg palette) 9)))
+  (is (= "\e[44m" (php/aget (:bg palette) 4)))
+  (is (= "\e[48;5;16m" (php/aget (:bg palette) 16)))
+  (is (every? (fn [code] (= code (shade palette 0 code))) (range 16)) "and never fade"))
+
+(deftest test-darkened-stone-steps-down-the-ramp
+  (is (= 234 (php/aget darken-base 250)))
+  (is (= 242 (php/aget darken-shoulder 250)))
+  (is (= 245 (php/aget darken-lip 250)))
+  (is (= 232 (php/aget darken-base 235)) "and stops at its darkest"))
+
+(deftest test-darkened-colours-keep-their-hue
+  ;; Amber must darken to brown: subtracting from the code gives green.
+  (let [code (php/aget darken-base 214)]
+    (is (>= (php/aget code-r code) (php/aget code-g code) (php/aget code-b code)))
+    (is (< (php/aget (:tone palette) code) (php/aget (:tone palette) 214)))))
+
+(deftest test-blood-gets-brighter-with-the-scene-and-stays-red
+  (let [codes (vec (map (fn [tone] (php/aget blood-by-tone tone)) (range 0 256 15)))
+        tones (vec (map (fn [code] (php/aget (:tone palette) code)) codes))]
+    (is (apply <= tones))
+    (is (every? (fn [code] (> (php/aget code-r code) (php/aget code-g code))) (drop 3 codes)))))

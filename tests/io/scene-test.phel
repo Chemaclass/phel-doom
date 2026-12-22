@@ -1,0 +1,189 @@
+(ns phel-doom-tests.io.scene-test
+  (:require phel.test :refer [deftest is])
+  (:require phel-doom.io.render.ink :refer [darken-base darken-lip darken-shoulder ink lit-table])
+  (:require phel-doom.io.render.palette :refer [code-r code-g])
+  (:require phel-doom.io.render.scene :refer [backdrop floor-line new-view paint-floor! paint-seams! paint-walls!
+                                              wall-rows wall-surfaces wash-blood!]))
+
+(def- colours (ink false))
+(def- untouched -7)
+
+(defn- blank [view]
+  (php/array_fill 0 (php/* (:w view) (:h view)) untouched))
+
+(def- ruler
+  ;; A wall texture whose texel is its own row number plus 16, so a painted
+  ;; pixel tells which part of the wall it shows.
+  (let [column  (php/array)
+        by-size (php/array)]
+    (dotimes [v 65] (php/apush column (php/+ 16 (php/min v 63))))
+    (php/aset by-size 64 (php/array_fill 0 64 column))
+    by-size))
+
+(def- look
+  {:textures   (php/array_fill 0 4 ruler)
+   :lighting   (php/array_fill 0 2 2)
+   :flat?      false :filter? false :coarse? false :snap? false
+   :haze       0
+   :light-grid nil
+   :grid-w     1})
+
+(defn- cast-of [depths]
+  (let [n (count depths)]
+    {:dists  (to-array depths)
+     :hits   (php/array_fill 0 n 1)
+     :sides  (php/array_fill 0 n 0)
+     :hxs    (php/array_fill 0 n 0)
+     :hys    (php/array_fill 0 n 0)
+     :wallxs (php/array_fill 0 n 0.5)}))
+
+(defn- walls
+  ;; Paint one wall depth per column. Returns [canvas wall-top floor-top].
+  [view depths & [extra]]
+  (let [canvas (blank view)
+        tops   (php/array)
+        floors (php/array)]
+    (paint-walls! canvas tops floors view (cast-of depths) (merge look (or extra {})) colours)
+    [canvas tops floors]))
+
+(deftest test-a-wall-taller-than-the-screen-is-cropped-not-squeezed
+  (let [view       (new-view 1 10 1 0)
+        [canvas _] (walls view [0.5])]
+    (is (> (wall-rows 0.5) (* 4 (:h view))) "the wall is over four screens tall")
+    (is (= 47 (php/aget canvas 9)) "its middle stays on the horizon")
+    (is (= 48 (php/aget canvas 10)))
+    (is (> (php/aget canvas 0) 40) "the top of the screen is nowhere near the wall's top edge")
+    (is (< (php/aget canvas 19) 56))))
+
+(deftest test-walking-up-to-a-wall-magnifies-it-steadily
+  (let [view  (new-view 1 10 1 0)
+        shown (fn [depth] (let [[canvas _] (walls view [depth])] (- (php/aget canvas 19) (php/aget canvas 0))))]
+    (is (>= (shown 2.0) (shown 1.5) (shown 1.0) (shown 0.7) (shown 0.5)))
+    (is (> (shown 2.0) (shown 0.5)))))
+
+(deftest test-wall-bands-meet-the-floor-where-floor-line-says
+  (let [view                 (new-view 3 20 1 0)
+        [canvas tops floors] (walls view [4.0 6.0 9.0])]
+    (foreach [[x depth] [[0 4.0] [1 6.0] [2 9.0]]]
+      (is (<= (php/abs (- (php/aget floors x) (floor-line view depth))) 0.5))
+      (is (<= (php/abs (- (- (php/aget floors x) (php/aget tops x)) (wall-rows depth))) 1.0)))
+    (is (= untouched (php/aget canvas 0)) "sky above is left alone")
+    (is (= untouched (php/aget canvas (* 3 39))) "and so is the floor")))
+
+(deftest test-looking-up-slides-the-walls-down
+  (let [level        (new-view 1 20 1 0)
+        up           (new-view 1 20 1 6)
+        [_ top-0 _]  (walls level [6.0])
+        [_ top-up _] (walls up [6.0])]
+    (is (= 6 (- (php/aget top-up 0) (php/aget top-0 0))))))
+
+(deftest test-a-wall-out-of-view-paints-nothing
+  (foreach [shear [-200 200]]
+    (let [view       (new-view 1 10 1 shear)
+          [canvas _] (walls view [6.0])]
+      (is (every? (fn [px] (= untouched px)) (vec canvas))))))
+
+(deftest test-snapped-walls-start-and-end-on-whole-cells
+  (let [view            (new-view 5 20 1 1)
+        [_ tops floors] (walls view [3.0 4.1 5.3 7.7 9.9] {:snap? true})]
+    (is (every? even? (vec tops)))
+    (is (every? even? (vec floors)))))
+
+(deftest test-coarse-walls-use-one-colour-per-cell
+  (let [view       (new-view 1 20 1 0)
+        [canvas _] (walls view [1.0] {:coarse? true})]
+    (is (every? (fn [row] (= (php/aget canvas (* 2 row)) (php/aget canvas (+ 1 (* 2 row))))) (range 20)))))
+
+(def- player {:x 5.3 :y 7.6 :angle 0.7})
+
+(defn- ground [view player floor-top coarse?]
+  (let [canvas (blank view)]
+    (paint-floor! canvas floor-top view player coarse? true colours)
+    canvas))
+
+(deftest test-the-floor-is-only-painted-below-the-walls
+  (let [view   (new-view 2 10 1 0)
+        canvas (ground view player (php/array 14 20) false)]
+    (is (= untouched (php/aget canvas (* 2 13))))
+    (is (not= untouched (php/aget canvas (* 2 14))))
+    (is (not= untouched (php/aget canvas (* 2 19))))
+    (is (= untouched (php/aget canvas (+ 1 (* 2 19)))) "a wall down to the screen edge hides it all")))
+
+(deftest test-the-ground-is-pinned-to-the-map
+  ;; The texture repeats every map cell: one cell over, the same picture.
+  (let [view (new-view 30 12 1 0)
+        tops (php/array_fill 0 30 12)]
+    (is (= (vec (ground view player tops false))
+           (vec (ground view (update player :x + 1.0) tops false))))
+    (is (not= (vec (ground view player tops false))
+              (vec (ground view (update player :x + 0.3) tops false))))))
+
+(deftest test-coarse-floor-uses-one-colour-per-cell
+  (let [view   (new-view 8 12 1 0)
+        canvas (ground view player (php/array_fill 0 8 12) true)]
+    (is (every? (fn [i] (= (php/aget canvas (+ (* 8 14) i)) (php/aget canvas (+ (* 8 15) i)))) (range 8)))))
+
+(deftest test-backdrop-is-sky-over-ground
+  (let [view (new-view 4 10 1 0)
+        tone (:tone colours)
+        base (backdrop view :base false false colours)
+        hell (backdrop view :hell false false colours)]
+    (is (= (php/* (:w view) (:h view)) (php/count base)))
+    (is (< (php/aget tone (php/aget base 0)) (php/aget tone (php/aget base (* 4 9)))) "sky lightens towards the horizon")
+    (is (= (php/aget base 0) (php/aget hell 0)) "every theme shares the sky")
+    (is (> (php/aget code-r (php/aget hell (* 4 19))) (php/aget code-g (php/aget hell (* 4 19)))) "hell has red ground")))
+
+(deftest test-painting-on-a-backdrop-does-not-spoil-the-kept-copy
+  (let [view   (new-view 4 10 1 0)
+        first' (backdrop view :base false false colours)]
+    (php/aset first' 0 untouched)
+    (is (not= untouched (php/aget (backdrop view :base false false colours) 0)))))
+
+(deftest test-seams-darken-wall-edges-on-screen
+  (let [view   (new-view 1 20 1 0)
+        canvas (php/array_fill 0 40 250)]
+    (paint-seams! canvas (php/array 5) (php/array 35) view false)
+    (is (= (php/aget darken-lip 250) (php/aget canvas 5)))
+    (is (= (php/aget darken-base 250) (php/aget canvas 34)))
+    (is (= 250 (php/aget canvas 20)) "the middle of the wall is untouched")))
+
+(deftest test-seams-are-softer-on-a-distant-wall
+  (let [view   (new-view 1 10 1 0)
+        canvas (php/array_fill 0 20 250)]
+    (paint-seams! canvas (php/array 6) (php/array 14) view false)
+    (is (= (php/aget darken-shoulder 250) (php/aget canvas 13)))
+    (is (= (php/aget darken-lip 250) (php/aget canvas 14)))))
+
+(deftest test-snapped-seams-are-a-whole-cell-thick
+  (let [view   (new-view 1 10 1 0)
+        canvas (php/array_fill 0 20 250)]
+    (paint-seams! canvas (php/array 4) (php/array 14) view true)
+    (is (every? (fn [row] (= (php/aget canvas (* 2 row)) (php/aget canvas (+ 1 (* 2 row))))) (range 10)))
+    (is (= (php/aget darken-shoulder 250) (php/aget canvas 12)))
+    (is (= (php/aget darken-lip 250) (php/aget canvas 4)))))
+
+(deftest test-seams-skip-edges-off-screen
+  (let [view   (new-view 1 10 1 0)
+        canvas (php/array_fill 0 20 250)]
+    (paint-seams! canvas (php/array 0) (php/array 20) view false)
+    (is (every? (fn [px] (= 250 px)) (vec canvas)))))
+
+(defn- red-pixels [canvas c]
+  ;; In terminal column `c` of a canvas 16 pixels wide, two per column.
+  (count (filter (fn [y] (not= 250 (php/aget canvas (+ (* y 16) (* 2 c))))) (range 32))))
+
+(deftest test-blood-reddens-the-hurt-side-and-thins-out
+  (let [canvas (php/array_fill 0 (* 16 32) 250)]
+    (wash-blood! canvas (new-view 8 16 2 0) (php/array 1.0 1.0 0.5 0.5 0.2 0.2 0.0 0.0) colours)
+    (let [red (mapv (fn [c] (red-pixels canvas c)) (range 8))]
+      (is (= [32 32] (subvec red 0 2)) "solid at the edge")
+      (is (> 64 (+ (get red 2) (get red 3)) (+ (get red 4) (get red 5)) 0) "thinner further in")
+      (is (= [0 0] (subvec red 6 8)) "and nothing beyond"))
+    (is (every? (fn [px] (or (= 250 px) (> (php/aget code-r px) (php/aget code-g px)))) (vec canvas)))))
+
+(deftest test-surfaces-tell-doors-and-switches-from-walls
+  (let [{:keys [textures lighting]} (wall-surfaces :base false true false)
+        locked                      (:textures (wall-surfaces :base true true false))]
+    (is (php/!== (php/aget textures 2) (php/aget textures (* 2 2))))
+    (is (= 0 (php/aget lighting 1)))
+    (is (not= (vec textures) (vec locked)) "the boss door changes once it opens")))

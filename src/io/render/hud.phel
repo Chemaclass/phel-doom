@@ -1,12 +1,12 @@
 ;; HUD + menu text: minimap, debug line, help menu, settings panel.
 (ns phel-doom.io.render.hud
-  (:require phel-doom.io.render.buffer :refer [buf-mk buf-set buf-get buf-push])
+  (:require phel-doom.io.render.buffer :refer [buf-mk buf-push])
   (:require phel-doom.io.render.palette :refer [enemy-marker heart-marker ammo-marker berserk-marker invuln-marker soulsphere-marker armor-shard-marker backpack-marker keycard-blue-marker keycard-red-marker keycard-yellow-marker door-blue-marker door-red-marker door-yellow-marker shotgun-pickup-marker chaingun-pickup-marker boss-door-marker colorblind-markers])
   (:require phel-doom.io.render.frame-math :refer [direction-char])
   (:require phel-doom.core.weapons :refer [weapon-order weapons])
-  (:require phel-doom.core.state :refer [max-lives])
+  (:require phel-doom.core.state :refer [boss-unlocked? max-lives])
   (:require phel-doom.core.version :refer [version])
-  (:require phel-doom.core.map :refer [cell-wall cell-door cell-door-blue cell-door-red cell-door-boss cell-door-yellow cell-switch-off cell-switch-on])
+  (:require phel-doom.core.map :refer [cell-wall cell-door cell-door-blue cell-door-red cell-door-boss cell-door-yellow cell-secret cell-switch-off cell-switch-on])
   (:require phel-doom.core.settings :refer [hud-glyph page-fields pause-menu-options])
   (:require phel-doom.core.format :refer [format-duration]))
 
@@ -78,194 +78,152 @@
     (buf-push out (str panel-border "└" dash "┘" panel-reset))
     out))
 
-(defn- scaled-cells
-  "Build a PHP array keyed by `row*out-w+col` (in MINIMAP coords)
-   whose truthy entries mark cells currently holding a thing
-   accepted by `keep?`. `step` collapses every step×step grid block
-   into one minimap cell, so a far-away pickup still shows up at
-   narrow vw where the minimap has been scaled down."
-  [items step out-w keep?]
-  (let [acc (buf-mk)]
-    (loop [xs items]
-      (when (php/!== xs nil)
-        (let [it (first xs)]
-          (when (and it (keep? it))
-            (let [r (php/intdiv (php/intval (:y it)) step)
-                  c (php/intdiv (php/intval (:x it)) step)]
-              (buf-set acc (php/+ (php/* r out-w) c) true))))
-        (recur (next xs))))
-    acc))
+;; ---------------------------------------------------------------------
+;; Minimap content. The floor plan only changes when the player enters a new
+;; cell or the level's grid is edited, so it is kept between frames and the
+;; things that move are marked on top.
+;; ---------------------------------------------------------------------
 
-(defn- enemy-cells [enemies step out-w]
-  (scaled-cells enemies step out-w (fn [e] (:alive e))))
-
-(defn- ^bool block-has-wall?
-  "True when any cell in the step×step grid block at (r0, c0) is a
-   wall (code 1). Walls take minimap priority so corridors never
-   visually vanish when a sampled block is mixed.
-
-   ONE flat loop over both axes, not a nested loop: a `loop` sitting in
-   a binding value or a `cond` TEST compiles to a PHP closure that
-   copies the whole in-scope local set, and this runs once per minimap
-   cell per frame. Same rule as emit-scene-px1 - see docs/performance.md."
-  [pgrid step r0 c0]
-  (loop [dr 0 dc 0]
+(defn- plan-cell
+  ;; What a step x step block of the grid shows as, or nil while unseen.
+  ;; A wall anywhere in the block wins, so corridors never vanish; otherwise
+  ;; the last door or switch in reading order does.
+  [pgrid visited full-map? ^int step ^int gw ^int r0 ^int c0]
+  (loop [dr 0 dc 0 seen? full-map? found 0]
     (cond
-      (php/>= dr step)                                                  false
-      (php/>= dc step)                                                  (recur (php/+ dr 1) 0)
-      (php/=== 1 (buf-get (buf-get pgrid (php/+ r0 dr)) (php/+ c0 dc))) true
-      :else                                                             (recur dr (php/+ dc 1)))))
-
-(defn- sample-cell
-  "Collapse the step×step grid block at (r0, c0) to one minimap code.
-   Priority: wall (1) > any door (2/3/4/5/9) > switch (7/8) > floor (0).
-   Door + switch variants flow through so the caller can paint
-   blue/red/yellow/boss + switch-on/off markers distinct from each other."
-  [pgrid step r0 c0]
-  ;; ONE flat loop over both axes: the inner `loop` used to sit in a
-  ;; binding VALUE, which compiles to a PHP closure capturing every
-  ;; in-scope local - allocated once per minimap cell per frame. The
-  ;; door/switch code carried in `found` is row-major-last either way, so
-  ;; flattening is byte-identical. See docs/performance.md.
-  (loop [dr 0 dc 0 found 0]
-    (cond
-      (php/>= dr step) found
-      (php/>= dc step) (recur (php/+ dr 1) 0 found)
+      (php/>= dr step) (when seen? found)
+      (php/>= dc step) (recur (php/+ dr 1) 0 seen? found)
       :else
-      (let [cell (buf-get (buf-get pgrid (php/+ r0 dr)) (php/+ c0 dc))]
-        (cond
-          (php/=== cell 1) 1
-          (or (php/=== cell 2)
-              (php/=== cell 3)
-              (php/=== cell 4)
-              (php/=== cell 5)
-              (php/=== cell 7)
-              (php/=== cell 8)
-              (php/=== cell 9)) (recur dr (php/+ dc 1) cell)
-          :else                 (recur dr (php/+ dc 1) found))))))
+      (let [cell (php/aget (php/aget pgrid (php/+ r0 dr)) (php/+ c0 dc))
+            now  (if seen? true (php/=== 1 (php/aget visited (php/+ (php/* (php/+ r0 dr) gw) (php/+ c0 dc)))))]
+        (recur dr (php/+ dc 1) now
+               (cond
+                 (php/=== found cell-wall)                                           cell-wall
+                 (or (php/=== cell nil) (php/=== cell 0) (php/=== cell cell-secret)) found
+                 :else                                                               cell))))))
+
+(defn- plan-glyphs [world door-glyph safe]
+  ;; Cell code -> minimap cell. Colour alone tells keys and doors apart, so
+  ;; `safe` holds colourblind variants of those (#200), or nil.
+  (let [out (php/array)]
+    (php/aset out 0 minimap-floor)
+    (php/aset out cell-wall minimap-wall)
+    (php/aset out cell-door door-glyph)
+    (php/aset out cell-door-blue (or (:door-blue safe) door-blue-marker))
+    (php/aset out cell-door-red (or (:door-red safe) door-red-marker))
+    (php/aset out cell-door-yellow (or (:door-yellow safe) door-yellow-marker))
+    (php/aset out cell-door-boss (if (boss-unlocked? world) door-glyph boss-door-marker))
+    (php/aset out cell-switch-off minimap-switch-off)
+    (php/aset out cell-switch-on minimap-switch-on)
+    out))
+
+(def- plan-cache
+  ;; [pgrid visited full-map? step codes]
+  (php/array nil nil nil nil nil))
+
+(defn- floor-plan
+  ;; Cell codes of the whole map, row-major, nil where unseen.
+  [world ^int step ^int gw ^int out-w ^int out-h]
+  (let [pgrid     (:pgrid world)
+        visited   (or (:visited world) (php/array))
+        full-map? (boolean (:full-map? world))]
+    (when-not (and (php/=== visited (php/aget plan-cache 1))
+                   (php/=== pgrid (php/aget plan-cache 0))
+                   (php/=== full-map? (php/aget plan-cache 2))
+                   (php/=== step (php/aget plan-cache 3)))
+      (let [codes (php/array)]
+        (dotimes [row out-h]
+          (dotimes [col out-w]
+            (buf-push codes (plan-cell pgrid visited full-map? step gw (php/* row step) (php/* col step)))))
+        (php/aset plan-cache 0 pgrid)
+        (php/aset plan-cache 1 visited)
+        (php/aset plan-cache 2 full-map?)
+        (php/aset plan-cache 3 step)
+        (php/aset plan-cache 4 codes)))
+    (php/aget plan-cache 4)))
+
+(defn- mark!
+  ;; Drop `marker` on each item's block, over open floor the player has seen.
+  [^:by-ref marks codes items ^int step ^int out-w marker]
+  (foreach [item items]
+    (let [i (php/+ (php/* (php/intdiv (php/intval (:y item)) step) out-w)
+                   (php/intdiv (php/intval (:x item)) step))]
+      (when (php/=== 0 (php/aget codes i))
+        (php/aset marks i marker))))
+  nil)
+
+(defn- map-marks
+  ;; Everything that is not architecture, by block index. Later calls win a
+  ;; shared block: enemies over pickups, the player over all.
+  [world codes safe ^int step ^int out-w]
+  (let [marks               (php/array)
+        {:keys [x y angle]} (:player world)
+        drops               (fn [weapon] (filter (fn [w] (= weapon (:weapon w))) (:weapon-pickups world)))
+        cards               (fn [colour] (filter (fn [k] (= colour (:colour k))) (:keycards world)))]
+    (when (seq (:weapon-pickups world))
+      (mark! marks codes (drops :chaingun) step out-w chaingun-pickup-marker)
+      (mark! marks codes (drops :shotgun) step out-w shotgun-pickup-marker))
+    (when (seq (:keycards world))
+      (mark! marks codes (cards :yellow) step out-w (or (:keycard-yellow safe) keycard-yellow-marker))
+      (mark! marks codes (cards :red) step out-w (or (:keycard-red safe) keycard-red-marker))
+      (mark! marks codes (cards :blue) step out-w (or (:keycard-blue safe) keycard-blue-marker)))
+    (mark! marks codes (:backpacks world) step out-w backpack-marker)
+    (mark! marks codes (:armor-shards world) step out-w armor-shard-marker)
+    (mark! marks codes (:soulspheres world) step out-w soulsphere-marker)
+    (mark! marks codes (:invulns world) step out-w invuln-marker)
+    (mark! marks codes (:berserks world) step out-w berserk-marker)
+    (mark! marks codes (:ammo-boxes world) step out-w ammo-marker)
+    (mark! marks codes (:hearts world) step out-w heart-marker)
+    (foreach [enemy (:enemies world)]
+      (when (:alive enemy)
+        (mark! marks codes [enemy] step out-w enemy-marker)))
+    (php/aset marks
+              (php/+ (php/* (php/intdiv (php/intval y) step) out-w) (php/intdiv (php/intval x) step))
+              (php/. "\e[40;93;1m" (direction-char angle) "\e[0m"))
+    marks))
+
+(defn- repeat-cell
+  ;; A styled one-glyph cell `n` times over, styled once.
+  [cell ^int n]
+  (if (php/=== n 1)
+    cell
+    (let [style-end (php/+ 1 (php/strpos cell "m"))
+          reset-at  (php/strrpos cell "\e[0m")]
+      (php/. (php/substr cell 0 style-end)
+             (php/str_repeat (php/substr cell style-end (php/- reset-at style-end)) n)
+             "\e[0m"))))
 
 (defn minimap-rows
-  "Render the world's grid into a PHP array of ANSI-coded strings,
-   one per OUTPUT row. `step` collapses every step×step grid block
-   into one minimap cell — at narrow vw the minimap shrinks to stay
-   under ~1/3 of the screen. step=1 keeps the original 1:1 view.
-   `door-glyph` lets the caller swap in a pulsing variant on a sin
-   wave. Wall takes priority over door/enemy/pickup when a sampled
-   block is mixed, so corridors don't visually vanish."
-  [world door-glyph step]
-  (let [boss-unlocked?      (and (php/=== (:door-lock world) :boss)
-                                 (contains? (or (:held-keys world) #{}) :boss))
-        pgrid               (:pgrid world)
-        {:keys [x y angle]} (:player world)
-        gh                  (php/count pgrid)
-        gw                  (php/count (buf-get pgrid 0))
-        out-h               (php/intval (php/ceil (php// gh step)))
-        out-w               (php/intval (php/ceil (php// gw step)))
-        pcol                (php/intdiv (php/intval x) step)
-        prow                (php/intdiv (php/intval y) step)
-        ;; Fog-of-war: `:visited` is a PHP array keyed by (y*gw + x);
-        ;; missing entries default to unseen. `:full-map?` (from
-        ;; --full-map) short-circuits the check so the whole layout
-        ;; reads as visited.
-        visited             (:visited world)
-        full-map?           (boolean (:full-map? world))
-        ;; One flat loop over both axes - the nested `loop` in a binding
-        ;; value allocated a PHP closure per minimap cell per frame (same
-        ;; rule as sample-cell / emit-scene-px1, docs/performance.md).
-        block-visited?      (fn [r0 c0]
-                              (or full-map?
-                                  (loop [dr 0 dc 0]
-                                    (cond
-                                      (php/>= dr step) false
-                                      (php/>= dc step) (recur (php/+ dr 1) 0)
-                                      (php/=== 1
-                                               (php/aget visited
-                                                         (php/+ (php/* (php/+ r0 dr) gw)
-                                                                (php/+ c0 dc))))
-                                      true
-                                      :else            (recur dr (php/+ dc 1))))))
-        ;; Aliased into locals rather than referenced as bare defs: a def
-        ;; reference inside the per-cell cond compiles to a getDefinition
-        ;; probe (same reason engine.phel aliases max-depth).
-        c-wall              cell-wall
-        c-door              cell-door
-        c-door-blue         cell-door-blue
-        c-door-red          cell-door-red
-        c-door-boss         cell-door-boss
-        c-door-yellow       cell-door-yellow
-        c-switch-off        cell-switch-off
-        c-switch-on         cell-switch-on
-        marker              (str "\e[40;93;1m" (direction-char angle) "\e[0m")
-        ;; Colorblind-safe keycard/door markers (issue #200): the only
-        ;; minimap glyphs distinguished by colour alone. nil for :none,
-        ;; falling back to the default colour markers. Selected once here,
-        ;; not per minimap cell - overlay-only, no hot-3D-path cost.
-        cbm                 (colorblind-markers (:colorblind (:settings world)))
-        kb-mk               (or (:keycard-blue cbm) keycard-blue-marker)
-        kr-mk               (or (:keycard-red cbm) keycard-red-marker)
-        ky-mk               (or (:keycard-yellow cbm) keycard-yellow-marker)
-        db-mk               (or (:door-blue cbm) door-blue-marker)
-        dr-mk               (or (:door-red cbm) door-red-marker)
-        dy-mk               (or (:door-yellow cbm) door-yellow-marker)
-        emap                (enemy-cells (:enemies world) step out-w)
-        hmap                (scaled-cells (:hearts world) step out-w (fn [_] true))
-        amap                (scaled-cells (:ammo-boxes world) step out-w (fn [_] true))
-        bmap                (scaled-cells (:berserks world) step out-w (fn [_] true))
-        imap                (scaled-cells (:invulns world) step out-w (fn [_] true))
-        ssmap               (scaled-cells (:soulspheres world) step out-w (fn [_] true))
-        asmap               (scaled-cells (:armor-shards world) step out-w (fn [_] true))
-        backpack-map        (scaled-cells (:backpacks world) step out-w (fn [_] true))
-        kbmap               (scaled-cells (:keycards world) step out-w
-                                          (fn [k] (php/=== (:colour k) :blue)))
-        krmap               (scaled-cells (:keycards world) step out-w
-                                          (fn [k] (php/=== (:colour k) :red)))
-        kymap               (scaled-cells (:keycards world) step out-w
-                                          (fn [k] (php/=== (:colour k) :yellow)))
-        wsmap               (scaled-cells (:weapon-pickups world) step out-w
-                                          (fn [w] (php/=== (:weapon w) :shotgun)))
-        wcmap               (scaled-cells (:weapon-pickups world) step out-w
-                                          (fn [w] (php/=== (:weapon w) :chaingun)))
-        rows                (buf-mk)]
+  "Render the world's grid into a PHP array of ANSI-coded strings, one per
+   minimap row. `step` collapses every step x step grid block into one cell, so
+   the map stays within a third of a narrow screen. Cells the player has not
+   seen stay blank unless the world is `:full-map?`."
+  [world door-glyph ^int step]
+  (let [pgrid  (:pgrid world)
+        gw     (php/count (php/aget pgrid 0))
+        out-w  (php/intval (php/ceil (php// gw step)))
+        out-h  (php/intval (php/ceil (php// (php/count pgrid) step)))
+        codes  (floor-plan world step gw out-w out-h)
+        safe   (colorblind-markers (:colorblind (:settings world)))
+        marks  (map-marks world codes safe step out-w)
+        glyphs (plan-glyphs world door-glyph safe)
+        rows   (php/array)]
     (loop [row 0]
       (when (php/< row out-h)
-        (let [r0    (php/* row step)
-              parts (buf-mk)]
-          (loop [col 0]
-            (when (php/< col out-w)
-              (let [c0   (php/* col step)
-                    cell (sample-cell pgrid step r0 c0)
-                    ;; One index for every pickup-overlay probe below: the
-                    ;; cond re-derived it per arm, up to 15 times per cell.
-                    idx  (php/+ (php/* row out-w) col)]
-                (buf-push parts
-                          (cond
-                            (and (php/=== row prow) (php/=== col pcol)) marker
-                            (not (block-visited? r0 c0))                minimap-unseen
-                            (php/=== c-wall cell)                       minimap-wall
-                            (block-has-wall? pgrid step r0 c0)          minimap-wall
-                            (php/=== c-door cell)                       door-glyph
-                            (php/=== c-door-blue cell)                  db-mk
-                            (php/=== c-door-red cell)                   dr-mk
-                            (php/=== c-door-yellow cell)                dy-mk
-                            (php/=== c-door-boss cell)                  (if boss-unlocked? door-glyph boss-door-marker)
-                            (php/=== c-switch-off cell)                 minimap-switch-off
-                            (php/=== c-switch-on cell)                  minimap-switch-on
-                            (buf-get emap idx)                          enemy-marker
-                            (buf-get hmap idx)                          heart-marker
-                            (buf-get amap idx)                          ammo-marker
-                            (buf-get bmap idx)                          berserk-marker
-                            (buf-get imap idx)                          invuln-marker
-                            (buf-get ssmap idx)                         soulsphere-marker
-                            (buf-get asmap idx)                         armor-shard-marker
-                            (buf-get backpack-map idx)                  backpack-marker
-                            (buf-get kbmap idx)                         kb-mk
-                            (buf-get krmap idx)                         kr-mk
-                            (buf-get kymap idx)                         ky-mk
-                            (buf-get wsmap idx)                         shotgun-pickup-marker
-                            (buf-get wcmap idx)                         chaingun-pickup-marker
-                            :else                                       minimap-floor)))
-              (recur (php/+ col 1))))
-          (buf-set rows row (php/implode "" parts)))
+        (let [base  (php/* row out-w)
+              parts (php/array)]
+          (loop [col 0 held nil n 0]
+            (if (php/=== col out-w)
+              (buf-push parts (repeat-cell held n))
+              (let [i    (php/+ base col)
+                    mark (php/aget marks i)
+                    code (php/aget codes i)
+                    cell (if mark mark (if (php/=== code nil) minimap-unseen (php/aget glyphs code)))]
+                (if (or (php/=== cell held) (php/=== n 0))
+                  (recur (php/+ col 1) cell (php/+ n 1))
+                  (do (buf-push parts (repeat-cell held n))
+                      (recur (php/+ col 1) cell 1))))))
+          (buf-push rows (php/implode "" parts)))
         (recur (php/+ row 1))))
     rows))
 
@@ -300,7 +258,6 @@
         cast-ms             (get snap :cast-ms)
         render-ms           (get snap :render-ms)
         bytes               (get snap :bytes)
-        avg-rle             (get snap :avg-rle)
         php-mem             (get snap :php-mem)
         php-mem-peak        (get snap :php-mem-peak)]
     (str "\e[0m\e[1;36m[DEBUG]\e[0m"
@@ -309,11 +266,10 @@
          (php/intval (* (php/fmod (+ angle (* 4.0 php/M_PI)) (* 2.0 php/M_PI))
                         (/ 180.0 php/M_PI))) "°"
          "  \e[1mfps\e[0m " fps
-         "  \e[1mframe\e[0m " frame-ms "ms"
+         "  \e[1mframe\e[0m " (fmt-ms frame-ms) "ms"
          "  \e[1mcast\e[0m "  (fmt-ms cast-ms) "ms"
          "  \e[1mrender\e[0m " (fmt-ms render-ms) "ms"
          "  \e[1mbytes\e[0m " (fmt-bytes bytes)
-         "  \e[1mrle\e[0m "  (if (nil? avg-rle) "--" (php/number_format avg-rle 1))
          "  \e[1mmem\e[0m "  (fmt-bytes php-mem) "/" (fmt-bytes php-mem-peak)
          "  \e[1msecrets\e[0m "
          (or (get stats :secrets-found) 0) "/"
@@ -350,14 +306,17 @@
    columns aligned on narrow terminals."
   36)
 
-(defn pack-progress [stats]
+(defn pack-progress
+  "`Name 2/5` for a room of a map pack, or nil outside one. A name or numbers
+   that could upset the screen count as no pack."
+  [stats]
   (when (:pack-name stats)
-    (let [name  (:pack-name stats)
+    (let [pack  (:pack-name stats)
           room  (:room stats)
           total (:room-count stats)]
-      (when (and (string? name) (= 1 (php/preg_match "/^[ -~]{1,24}$/D" name))
+      (when (and (string? pack) (= 1 (php/preg_match "/^[ -~]{1,24}$/D" pack))
                  (php/is_int room) (php/is_int total) (>= room 1) (<= room total) (<= total 99))
-        (str name " " room "/" total)))))
+        (str pack " " room "/" total)))))
 
 (defn- help-inner-width-for [stats]
   (if (and (some? (:campaign-seed stats)) (not= (:help-page stats) :controls))

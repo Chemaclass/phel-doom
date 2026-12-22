@@ -27,15 +27,15 @@ src/
 │   ├── pickups.phel          ; step-on items (hearts, ammo, keys, weapons)
 │   ├── format.phel           ; render format helpers
 │   ├── settings.phel         ; options model (difficulty, volume, view)
-│   ├── perf.phel             ; frame cadence + render scale
+│   ├── perf.phel             ; frame cadence + render size caps
 │   ├── rng.phel              ; seeded PRNG
 │   ├── difficulty.phel       ; easy / normal / hard / nightmare multipliers
 │   └── version.phel          ; version string
 ├── glue/controls.phel        ; key bytes -> :moves counters + rising edges
 └── io/                       ; effects, touch the OS
     ├── input.phel            ; stdin setup + drain, terminal restore, signals
-    ├── render.phel           ; facade over render/ (main = per-frame scene,
-    │                         ;   screens = full-screen overlays, hud, paint, sprites)
+    ├── render.phel           ; facade over render/ (scene, sprites, viewmodel = pixels;
+    │                         ;   encode = pixels to ANSI; paint, hud = overlays; screens)
     ├── sound.phel            ; sfx sidecar shell-out
     ├── sound_data.phel       ; baked Freedoom sounds (generated)
     ├── music.phel            ; OST loop process

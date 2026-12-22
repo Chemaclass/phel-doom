@@ -1,63 +1,22 @@
+;; Frame-loop tuning: how often the loop draws and how much of the terminal it
+;; may draw on.
 (ns phel-doom.core.perf)
 
-;; ---------------------------------------------------------------------
-;; Frame-loop tuning constants: the cadence the loop aims for, how large
-;; the render area may be, and how much detail it draws.
-;;
-;; Two independent scale knobs live here; they are easy to confuse:
-;;   - render scale (`standard-scale` / `render-scale`) — rays cast per
-;;     output column. Fixed at 1 (exact 1:1, crisp walls) at every
-;;     terminal size. `cast-frame`'s replication path is still live, but
-;;     the pixel-doubled renderer reaches it by passing 2 directly (see
-;;     io/render/main.phel), not through `render-scale`.
-;;   - pixel scale (`big-screen?` / `auto-pixel-scale`) — how large a
-;;     terminal block one scene cell paints. Picked from a MEASURED
-;;     full-detail frame cost, and only on terminals past the big-screen
-;;     area threshold. This is how wide terminals hold their framerate:
-;;     half-resolution cast (`cast-frame ... 2`) painted as 2x2 blocks.
-;;
-;; Cadence (`standard-frame-us` / `target-frame-us`) is likewise uniform
-;; at every size, and is a ceiling rather than a floor: framerate tracks
-;; render capability below it, and the loop's own sleep floors at
-;; `min-yield-us` (see commands/play.phel).
-;;
-;; `cap-dims` is the unrelated third axis: explicit `--max-cols` /
-;; `--max-rows` user caps on the drawn area.
-;; ---------------------------------------------------------------------
+(def frame-seconds
+  "Time one game-loop iteration should take: ~120 fps at every terminal size.
+   A ceiling, not a guarantee: a heavier frame just takes longer. Every input
+   timing knob is in seconds, so this can move without changing how the game
+   feels."
+  (php// 1.0 120.0))
 
-(def standard-frame-us
-  "Cadence target (µs) for one game-loop iteration — ~120fps, at EVERY
-   terminal size. A ceiling, not a guarantee: framerate tracks render
-   capability up to it and degrades naturally below it, where the
-   per-iteration sleep floors at `min-yield-us` instead. Measured
-   hardware renders 97-222fps uncapped, so on a fast machine this
-   ceiling is the binding constraint. Every per-frame input timing knob
-   (hold counters, mouse edge-pan) is expressed in seconds / per-second
-   rates, so this value can move without changing stop-latency or turn
-   speed."
-  8333)
-
-(def standard-scale
-  "Horizontal render-scale: exact 1:1 path (one ray per output column)
-   at EVERY terminal size — crisp walls, no chunky 2× replication."
-  1)
-
-(defn target-frame-us
-  "Microsecond cadence target for one game-loop iteration: a uniform
-   ~120fps at every terminal size (see `standard-frame-us`). Takes the
-   live dimensions so the call site stays stable; the budget does not
-   vary by size."
-  [^int cols ^int rows]
-  standard-frame-us)
-
-(defn render-scale
-  "Horizontal render-scale factor consumed by `cast-frame`: a uniform 1
-   (exact 1:1 cast, one ray per output column) at every terminal size.
-   Takes the live dimensions so the call site stays stable. The pixel-
-   doubled path does not come through here: render passes `2` to
-   `cast-frame` directly (see `auto-pixel-scale`)."
-  [^int cols ^int rows]
-  standard-scale)
+(defn next-deadline
+  "When the frame after the one due at `deadline` is due, given the time `now`.
+   Deadlines stay a fixed step apart, so whatever the tick or a late wake-up
+   costs comes out of the next wait and the world is stepped at even times. A
+   loop that has fallen behind starts over from `now` instead of rushing to
+   catch up."
+  [^float deadline ^float now]
+  (php/max now (php/+ deadline frame-seconds)))
 
 (def min-render-cols
   "Hard floor for a capped render width: a `--max-cols` smaller than
@@ -91,56 +50,3 @@
   [^int rows ^int cols ^int max-rows ^int max-cols]
   [(cap-axis rows max-rows min-render-rows)
    (cap-axis cols max-cols min-render-cols)])
-
-(def auto-target-frame-ms
-  "Render-time budget (ms) the auto pixel-scale aims to hold per frame.
-   The 3D render cost is ~linear in the cell count and dominates the
-   loop (cast is ~free), so halving the internal resolution (pixel
-   scale 2 = each scene cell drawn as a 2×2 block) quarters the cost.
-   Sub-16.7ms (60fps) is not achievable on interpreted PHP at any real
-   size, so this targets a comfortably-smooth ~35-40fps and leaves
-   headroom for input + terminal IO. A fast machine renders the full
-   detail inside this budget and is never downscaled."
-  24.0)
-
-(def auto-cal-frames
-  "Full-detail frames to measure before locking the auto pixel-scale.
-   The min render-ms over these is used (warm, least-noisy). Kept small
-   so the brief full-detail stutter hides under the intro splash."
-  5)
-
-(def big-screen-cols
-  "Width of the reference 'big screen'. A terminal qualifies as big —
-   and so becomes eligible for auto pixel-doubling — only when its cell
-   AREA exceeds big-screen-cols × big-screen-rows. Anything at or below
-   that stays at full pixel detail: on a normal-sized terminal detail
-   beats framerate, and the render cost is small enough there that the
-   natural framerate stays acceptable."
-  200)
-
-(def big-screen-rows
-  "Height of the reference 'big screen' (see `big-screen-cols`)."
-  45)
-
-(defn big-screen?
-  "True when a `cols` × `rows` terminal is bigger than the reference
-   big screen (by cell area, which is what the per-cell render cost
-   actually scales with). Only big screens may auto pixel-double;
-   everything else keeps full detail."
-  [^int cols ^int rows]
-  (php/> (php/* cols rows) (php/* big-screen-cols big-screen-rows)))
-
-(defn auto-pixel-scale
-  "Pick the render pixel scale for a `cols` × `rows` terminal from a
-   measured full-detail frame cost: 2 (pixel-doubled: the scene renders
-   at half resolution and each scene cell paints a 2×2 terminal block,
-   quartering the render cost while still filling the whole terminal)
-   only when the terminal is a big screen (see `big-screen?`) AND
-   `full-ms` misses `auto-target-frame-ms`; otherwise 1 (full detail).
-   A screen at or below 200×45 never pixel-doubles — at that size pixel
-   detail wins over framerate."
-  [^float full-ms ^int cols ^int rows]
-  (if (and (big-screen? cols rows)
-           (php/> full-ms auto-target-frame-ms))
-    2
-    1))

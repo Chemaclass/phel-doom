@@ -1,7 +1,7 @@
 (ns phel-doom-tests.io.frame-math-test
   (:require phel.test :refer [deftest is])
-  (:require phel-doom.io.render.frame-math :refer [scene-rows collect-enemy-projs collect-enemy-projs-pd project-enemy project-enemy-pd layout])
-  (:require phel-doom.core.engine :refer [proj-dist fov-proj-dist])
+  (:require phel-doom.io.render.frame-math :refer [scene-rows collect-enemy-projs head-row project-enemy layout])
+  (:require phel-doom.core.engine :refer [fov-proj-dist])
   (:require phel-doom.core.combat :refer [aim-angle-offset])
   (:require phel-doom.core.enemy :refer [target-index]))
 
@@ -65,64 +65,30 @@
     (is (php/> d0 4.0) "farther sprite is ~5 world-units away")
     (is (php/< d1 3.0) "nearer sprite is ~2 world-units away")))
 
-;; ---------------------------------------------------------------------
-;; Pixel-doubled projection numerator (#477). The px2 scene casts and
-;; places sprite BODIES with scene-pd (half proj-dist), but the face /
-;; telegraph overlays used to build their own bundle at svw with the
-;; FULL numerator. An off-centre enemy's glyph then landed at roughly
-;; twice its real horizontal offset - and since those overlays gate on
-;; dists/edists at the projected column, they sampled the wrong column
-;; too, so a glyph could leak past a wall or hide behind one.
-;; ---------------------------------------------------------------------
-
-(def- px2-player {:x 5.0 :y 5.0 :angle 0.0})
-(def- px2-svw 60)
-(def- px2-pd (php/* 0.5 proj-dist))
-
 (deftest test-wide-billboard-aligns-with-wall-ray
   (let [enemy   {:x 11.0 :y 8.0 :alive true}
-        narrow  (project-enemy enemy px2-player 120)
-        wide    (project-enemy enemy px2-player 240)
+        narrow  (project-enemy enemy fixture-player 120)
+        wide    (project-enemy enemy fixture-player 240)
         ray-col (php/intval (php/+ 120.0 (php/* 0.5 (fov-proj-dist 240))))]
     (is (= ray-col (:col wide)) "wide sprite is on the ray through its world position")
     (is (= (:half-width narrow) (:half-width wide)) "the vertical projection scale remains unchanged")))
 
-(deftest test-wide-pixel-doubled-billboard-aligns-with-full-resolution
-  (let [enemy {:x 11.0 :y 8.0 :alive true}]
-    (foreach [width [240 241]]
-      (let [scene-width (php/intdiv (php/+ width 1) 2)
-            full        (:col (project-enemy enemy px2-player width))
-            scene       (:col (project-enemy-pd px2-pd enemy px2-player scene-width))]
-        (is (php/<= (php/abs (php/- scene (php/intdiv full 2))) 1)
-            (str "width " width " keeps the scene sprite on the same ray"))))))
-
 (deftest test-wide-billboard-center-aims-at-its-world-position
   (let [enemy {:x 11.0 :y 8.0 :alive true}
-        col   (:col (project-enemy enemy px2-player 240))
+        col   (:col (project-enemy enemy fixture-player 240))
         angle (aim-angle-offset col 240)]
     (is (= 0 (target-index [enemy] 5.0 5.0 angle 12.0 0.5 12.0 nil 0))
         "a shot through the displayed center reaches the displayed enemy")))
 
-(defn- body-col
-  ;; Where the zone pass actually puts the body in px2: projected at the
-  ;; FULL width, then halved.
-  [enemy]
-  (php/intdiv (:col (first (collect-enemy-projs [enemy] px2-player (php/* 2 px2-svw)))) 2))
+(deftest test-project-enemy-keeps-the-fraction-of-its-column
+  ;; The body is drawn at :x; whole columns would make slow movement jump.
+  (let [a (project-enemy {:x 11.0 :y 5.60 :alive true} fixture-player 120)
+        b (project-enemy {:x 11.0 :y 5.61 :alive true} fixture-player 120)]
+    (is (= (:col a) (:col b)))
+    (is (< (:x a) (:x b)))))
 
-(defn- overlay-col [enemy]
-  (:col (first (collect-enemy-projs-pd px2-pd [enemy] px2-player px2-svw))))
-
-(deftest test-px2-overlay-column-tracks-the-body
-  ;; Within a cell either way: the glyph must sit ON the sprite.
-  (foreach [dy [0.0 0.5 1.0 2.0 3.0]]
-    (let [e {:x 11.0 :y (php/+ 5.0 dy) :alive true :lives 1 :max-lives 1 :type :imp}]
-      (is (php/<= (php/abs (php/- (overlay-col e) (body-col e))) 1)
-          (str "off-axis " dy " -> overlay " (overlay-col e) " vs body " (body-col e))))))
-
-(deftest test-the-full-numerator-is-what-drifted
-  ;; The bug, pinned: the old bundle disagrees badly off-centre, so a
-  ;; regression back to collect-enemy-projs would fail the test above.
-  (let [e     {:x 11.0 :y 8.0 :alive true :lives 1 :max-lives 1 :type :imp}
-        wrong (:col (first (collect-enemy-projs [e] px2-player px2-svw)))]
-    (is (php/> (php/abs (php/- wrong (body-col e))) 8)
-        "the full-pd bundle lands many cells from the body")))
+(deftest test-head-row-sits-on-top-of-the-sprite-and-stays-on-screen
+  (is (< (head-row 24 4.0 1.0 0) 12) "above the horizon")
+  (is (< (head-row 24 4.0 2.0 0) (head-row 24 4.0 1.0 0)) "a taller body has a higher head")
+  (is (= 1 (head-row 24 0.5 1.0 0)) "an enemy in your face keeps its mark on the top row")
+  (is (= (+ 3 (head-row 24 4.0 1.0 0)) (head-row 24 4.0 1.0 3)) "it follows the view up and down"))

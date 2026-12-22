@@ -1,6 +1,6 @@
 # Monsters
 
-`src/core/enemies.phel` holds the catalog. `enemy.phel` handles records, spawning, chase, hitscan targeting and respawn; `enemy_ai.phel` handles states, sight, attacks and noise; `projectile.phel` handles caster bolts. See [rendering.md](rendering.md#enemy-sprite-paint).
+`src/core/enemies.phel` holds the catalog. `enemy.phel` handles records, spawning, chase, hitscan targeting and respawn; `enemy_ai.phel` handles states, sight, attacks and noise; `projectile.phel` handles caster bolts. See [rendering.md](rendering.md#sprites).
 
 ## Catalog (`enemy-types`)
 
@@ -108,4 +108,4 @@ A dead enemy stays in the vector with a `:respawn-after` timer: 3-6s, or 1-2s on
 
 ## Rendering
 
-Detail in [rendering.md](rendering.md#enemy-sprite-paint). What ties back here: sprites stand on the floor row the vertical hit gate uses, the cyber draws at 2x (`enemy/boss-sprite-scale`) for both, and catalog colours stay raw ints (`196`) so `fade-256` can fade them. Within 1.8 units the head paints steady at full brightness.
+Detail in [rendering.md](rendering.md#sprites). What ties back here: sprites stand on the floor row the vertical hit gate uses, the cyber stands two walls tall for both (`enemy/sprite-scale-for`), and catalog colours stay raw ints (`196`) so the text art can fade them. Within 1.8 units the head paints steady at full brightness.

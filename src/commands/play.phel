@@ -2,7 +2,7 @@
   (:require phel-doom.io.map-file :as map-file)
   (:require phel.cli :as cli)
   (:require phel.string :as str)
-  (:require phel-doom.core.state :refer [activate-relay advance-boss-phase advance-game-time ambient-cue note-encounter quiet-for? backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle escape-cue tick-escape shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound])
+  (:require phel-doom.core.state :refer [activate-relay advance-boss-phase advance-game-time ambient-cue note-encounter quiet-for? backpack-level clamp-pitch decay-soul-overcap empty-moves max-lives max-stamina note-checkpoint-progress note-hint-progress push-msg turn-player rebuild-pgrid reset-reticle escape-cue tick-escape shutter-cue start-shutters tick-shutters toggle-debug toggle-map toggle-pause toggle-sound boss-unlocked?])
   (:require phel-doom.core.map      :refer [door? reveal-secret secret? switch? switch-on? toggle-switch])
   (:require phel-doom.glue.controls :refer [continue-pressed? end-action endless-pressed? daily-pressed? milestones-pressed? milestone-action wheel-weapon-step refresh-from-keys key-states rising-edges
                                             initial-key-snapshot help-page nav-deltas mouse-aim])
@@ -22,7 +22,7 @@
   (:require phel-doom.demo.phases :as showcase)
   (:require phel-doom.core.rng    :as rng)
   (:require phel-doom.core.level    :refer [advance-wave build-custom-world build-pack-room build-endless build-campaign-world config-for num-levels place-secret-reward supply-relays])
-  (:require phel-doom.core.perf     :refer [target-frame-us cap-dims auto-pixel-scale auto-cal-frames])
+  (:require phel-doom.core.perf     :refer [cap-dims frame-seconds next-deadline])
   (:require phel-doom.core.version  :refer [version])
   (:require phel-doom.core.format   :refer [accuracy-pct run-grade])
   (:require phel-doom.io.scores   :refer [record-endless! empty-scores load-scores award-milestones! utc-date daily-best update-daily! update-level-time! update-scores! scores-write-failed?])
@@ -30,7 +30,7 @@
                                           read-perf-snapshot scene-rows
                                           render-start-menu render-awards! render-milestones! render-settings!
                                           render-custom-screen render-endless-screen render-death-screen render-victory-screen
-                                          render-intermission-screen])
+                                          render-intermission-screen prepare!])
   (:require phel-doom.io.input    :refer [term-size init-input! restore! sync-gpm! drain-keys rearm-mouse! terminal-program terminal-type linux-console? start-menu-notice mouse-usable? install-signal-handlers! install-resize-handler! resized? resize-armed? interrupted?]))
 
 ;; ---------------------------------------------------------------------
@@ -79,7 +79,7 @@
    frame (so initial sizing is never delayed) or every
    `resize-poll-frames`th frame thereafter. Pure so it is unit-testable;
    between samples the loops reuse the last measured [rows cols], which
-   `redraw-if-resized` + the auto-calibration already tolerate.
+   `redraw-if-resized` already tolerates.
 
    The frame count is the FALLBACK path since #459: with ext-pcntl the
    loop also samples whenever SIGWINCH says the terminal changed, which
@@ -323,15 +323,6 @@
   [^map world]
   (when-not (demo/replaying?) (save-settings! (:settings world))))
 
-(defn- boss-down?
-  "True on a boss-locked level once the cyberdemon is dead — combat
-   stamps `:boss` into `:held-keys` on the killing blow. Used to stop
-   every remaining enemy from respawning so the player's victory lap
-   to the exit door isn't ambushed by a fresh boss or revived imp."
-  [^map world]
-  (and (= (:door-lock world) :boss)
-       (contains? (or (:held-keys world) #{}) :boss)))
-
 (defn- enemy-distance [^map e ^float px ^float py]
   (let [dx (php/- (:x e) px)
         dy (php/- (:y e) py)]
@@ -365,12 +356,12 @@
    AI observation pass (enemy-ai) can cast LOS rays from each enemy
    to the player; without it the AI falls through to the legacy
    'always chase' behaviour. Suspends respawns once the boss is down
-   on L10 (see boss-down?)."
+   on L10 (see boss-unlocked?)."
   [^map world ^float dt]
   (let [p       (:player world)
         stepped (update world :enemies advance (:grid world) (:pgrid world) (:x p) (:y p) dt
                         (or (:chase-speed world) 0.75)
-                        (not (or (:endless world) (boss-down? world))))]
+                        (not (or (:endless world) (boss-unlocked? world))))]
     ;; Wake cue (#460): a monster noticing you was silent, so the first
     ;; sign of an ambush was taking the hit. One cue for the nearest
     ;; enemy that woke this frame, not one per enemy - a room waking at
@@ -626,8 +617,8 @@
             ;; the tick).
             w13b  (decay-hud-timer w13 :save-flash-secs dt)
             w13c  (decay-hud-timer w13b :reload-ready-secs dt)
-            round (if (:endless w13c) (advance-wave w13c dt) w13c)
-            timed (note-encounter (advance-game-time round dt))]
+            waved (if (:endless w13c) (advance-wave w13c dt) w13c)
+            timed (note-encounter (advance-game-time waved dt))]
         (if-let [cue (ambient-cue timed)]
           (push-sfx (assoc timed :last-ambient-at (:game-time timed)) cue 0.18)
           timed)))))
@@ -799,9 +790,7 @@
      ;; HUD elements (compass, empty hearts, reserve ammo) for low-quality
      ;; terminals.
      :high-contrast?       (boolean (:high-contrast (:settings world)))
-     ;; Low detail (perf setting): flatten the wall AND floor interior to
-     ;; one sample per cell, trading vertical texture detail for ~11-26%
-     ;; render time + ~30-40% bytes on big screens. render reads this key.
+     ;; Low detail (perf setting): one sample per cell inside walls and floor.
      :fast-walls           (boolean (:fast-walls (:settings world)))
      ;; Sub-pixel (compat setting, #332): default ON. OFF picks the
      ;; one-colour-per-cell render path for terminals that draw ▀ half-blocks
@@ -818,19 +807,23 @@
      ;; Room lighting (#418): OFF by default. When on, render folds the
      ;; world's derived :light-grid into the wall shade index.
      :light                (boolean (:light (:settings world)))
-     ;; Truecolor + Quad detail: OFF by default. render ANDs each with its
-     ;; PHEL_DOOM_* env override. Both ship as options-page rows, so without
-     ;; these two projections the player can toggle them and nothing happens -
-     ;; only the env forces reached the renderer.
+     ;; Video settings; main/frame-options settles them against their
+     ;; PHEL_DOOM_* overrides.
      :truecolor            (boolean (:truecolor (:settings world)))
      :quad                 (boolean (:quad (:settings world)))}))
 
-(defn- ms-since
-  "Whole-millisecond delta between two microtime samples. Args tagged
-   ^float so Phel doesn't infer int from the * 1000 op and implicitly
-   downcast a microtime() value at the call site."
+(defn- clock
+  "Seconds on a clock that only moves forward. The wall clock can be set back,
+   and the loop would then sleep until it caught up."
+  []
+  (php// (php/hrtime true) 1.0e9))
+
+(defn ms-since
+  "Milliseconds between two `clock` samples, to the microsecond. Whole
+   milliseconds are too coarse at 120 fps: dropping the fraction ran the game
+   clock 3% to 5% slow and made even motion step unevenly."
   [^float t-then ^float t-now]
-  (php/intval (php/* (php/- t-now t-then) 1000)))
+  (php/round (php/* (php/- t-now t-then) 1000.0) 3))
 
 (def max-frame-ms
   "Upper bound on a single frame's dt (#278). Real frames run 16-50ms; a
@@ -843,16 +836,14 @@
   100)
 
 (defn clamp-frame-ms
-  "Cap a raw per-frame millisecond delta at `max-frame-ms` (#278). Pure so
-   the clamp is unit-testable; real frames (<= 100ms) pass through
-   unchanged, so the live tick / FPS / golden frames stay byte-identical."
-  [^int ms]
+  "Cap a raw per-frame millisecond delta at `max-frame-ms` (#278)."
+  [ms]
   (php/min max-frame-ms ms))
 
 (defn- fps-from-ms
-  "Instant fps estimate from one frame's ms cost. 0 if delta < 1ms."
+  "Instant fps estimate from one frame's ms cost, 0 before the first frame."
   [ms]
-  (if (pos? ms) (php/intval (php// 1000.0 ms)) 0))
+  (if (pos? ms) (php/intval (php/round (php// 1000.0 ms))) 0))
 
 ;; =====================================================================
 ;; § Per-level result kinds returned by game-loop
@@ -949,10 +940,10 @@
 
 (defn game-frame-redraw?
   "Keep an unchanged paused frame on screen unless the debug overlay is active."
-  [world rows cols px2? drawn]
+  [world rows cols drawn]
   (or (not (:paused world))
       (:debug? world)
-      (not= drawn [world rows cols px2?])))
+      (not= drawn [world rows cols])))
 
 (def death-beat-us
   "Microseconds the killing frame is held before the death screen (#470).
@@ -961,9 +952,8 @@
    short enough that a retry does not feel gated."
   600000)
 
-(defn- draw-frame [^map world fps frame-ms rows cols px2?]
-  (render! world (assoc (frame-stats world fps frame-ms) :px2? px2?)
-           cols rows))
+(defn- draw-frame [^map world fps frame-ms rows cols]
+  (render! world (frame-stats world fps frame-ms) cols rows))
 
 (defn- death-beat!
   "Hold the killing frame for `death-beat-us` before the death screen
@@ -974,30 +964,18 @@
    keypress during the beat cannot select something on the screen that
    follows. Skipped under demo replay, where nothing is watching and the
    pause would only stretch the recording."
-  [^map world fps frame-ms rows cols px2?]
+  [^map world fps frame-ms rows cols]
   (when (not (demo/replaying?))
-    (draw-frame world fps frame-ms rows cols px2?)
+    (draw-frame world fps frame-ms rows cols)
     (php/usleep death-beat-us)
     (drain-keys)))
 
-(defn- adaptive-sleep!
-  "Yield the CPU for whatever's left of the per-iteration budget,
-   never less than min-yield-us. Budget comes from target-frame-us,
-   a uniform ~120fps target at every terminal size: when render fits
-   the budget the loop sleeps the remainder (steady 120fps); when a
-   heavy big-screen frame overruns, `remaining` goes negative and the
-   sleep floors at min-yield-us, so framerate degrades smoothly toward
-   render-native instead of snapping to a 30fps ceiling.
-
-   `render-start-s` is the microtime captured immediately before the
-   render call (NOT the start of the whole loop iteration); the
-   intent is to charge sleep against draw cost so input drain + tick
-   stay outside the budget window."
-  [^float render-start-s ^int cols ^int rows]
-  (let [elapsed-us (php/intval (php/* (php/- (php/microtime true) render-start-s) 1000000.0))
-        budget     (target-frame-us cols rows)
-        remaining  (php/- budget elapsed-us)]
-    (php/usleep (php/max min-yield-us remaining))))
+(defn- wait-until!
+  "Sleep until `deadline` (seconds, as `clock`), yielding the CPU for at
+   least `min-yield-us` when it has already passed."
+  [^float deadline]
+  (php/usleep (php/max min-yield-us
+                       (php/intval (php/* 1000000.0 (php/- deadline (clock)))))))
 
 (def quick-save-slot
   "Slot F5/F9 quick-save + quick-load use. Slots 1-9 exist in
@@ -1019,7 +997,12 @@
            :settings-cursor (:settings-cursor current))
     current))
 
-(defn- handle-save-load
+(defn- prepare-level!
+  "Let the renderer build what this world needs before it is drawn."
+  [world]
+  (prepare! world (frame-stats world 0 0)))
+
+(defn handle-save-load
   "F5 saves the current world to the quick-save slot; F9 loads it back
    (swapping the whole world). Both stamp a brief `:save-flash-*` HUD
    cue. File IO lives here in the loop, never in the pure tick."
@@ -1031,36 +1014,13 @@
       (assoc world :save-flash-secs save-flash-seconds
              :save-flash-msg (if ok "SAVED" "SAVE FAILED")))
     (:load edges)
-    (let [loaded (load-game quick-save-slot)]
-      (assoc (adopt-loaded-world world loaded)
+    (let [loaded (load-game quick-save-slot)
+          world' (adopt-loaded-world world loaded)]
+      ;; The save can be from another level, with other monsters.
+      (when loaded (prepare-level! world'))
+      (assoc world'
              :save-flash-secs save-flash-seconds :save-flash-msg (if loaded "LOADED" "NO SAVE")))
     :else                                  world))
-
-(defn- next-cal
-  "Advance the auto pixel-scale calibration. `cal` is
-   {:px 1|2|nil :n int :best ms :tdims [trows tcols]}. In auto mode the
-   first `auto-cal-frames` frames render at full detail; this tracks the
-   min render-ms across them (warm, least-noisy) and locks the pixel
-   scale once enough land (1 = full detail, 2 = pixel-doubled for a
-   smooth framerate; the render always fills the whole terminal either
-   way). Pixel scale 2 is only ever picked on a big screen (area beyond
-   200×45, see perf/big-screen?) — smaller terminals keep full detail
-   regardless of the measured cost. A terminal-size change restarts
-   calibration so the choice re-fits the new size. No-op when auto is
-   off (the player set an explicit --max-cols/--max-rows)."
-  [cal auto? ^int trows ^int tcols ^float render-ms]
-  (if (not auto?)
-    cal
-    (let [tdims [trows tcols]]
-      (cond
-        (not= tdims (:tdims cal)) {:px nil :n 1 :best render-ms :tdims tdims}
-        (:px cal)                 cal
-        :else
-        (let [n'    (php/+ (:n cal) 1)
-              best' (php/min (:best cal) render-ms)]
-          (if (php/>= n' auto-cal-frames)
-            {:px (auto-pixel-scale best' tcols trows) :n n' :best best' :tdims tdims}
-            {:px nil :n n' :best best' :tdims tdims}))))))
 
 (defn music-arrangement [world]
   (if (quiet-for? world 5.0) :explore :danger))
@@ -1069,23 +1029,15 @@
   (music/set-arrangement! (music-arrangement world0))
   (music/sync-music! (:sound-on world0))
   (if (:paused world0) (music/pause-music!) (music/resume-music!))
-  (let [t-start (php/microtime true)
-        ;; Auto mode: neither --max-cols nor --max-rows was passed (both
-        ;; -1). The loop renders at full detail for a few frames,
-        ;; measures, then locks the pixel scale that holds a smooth frame
-        ;; budget (see next-cal / auto-pixel-scale) — the render fills
-        ;; the whole terminal either way, and only a big screen (beyond
-        ;; 200×45) may pixel-double; smaller terminals keep full detail.
-        ;; An explicit cap (or 0 = fill) opts out: full detail at the
-        ;; player's size.
-        auto?   (and (php/< max-cols 0) (php/< max-rows 0))]
+  (prepare-level! world0)
+  (let [t-start (clock)]
     (loop [world      world0
            t-last     t-start
            frame-ms   0
            fps        0
            prev-keys  initial-key-snapshot
            dims       [0 0]
-           cal        {:px nil :n 0 :best 1.0e9 :tdims [0 0]}
+           deadline   (php/+ t-start frame-seconds)
            drawn      nil
            ;; Cached pointer position positional mouselook (#318) steers
            ;; from. nil until the first SGR report or until seeded to the
@@ -1101,17 +1053,13 @@
            ;; map bound lower in the loop body.
            poll-frame 0
            tdims-last [0 0]]
-      ;; Manual --max-cols/--max-rows still inset-cap the render area;
-      ;; auto mode always fills the terminal (cap-dims with -1 = no-op)
-      ;; and varies pixel detail instead.
       ;; SIGWINCH first: `resized?` clears the flag, so it must be asked
       ;; every frame rather than short-circuited by the frame count.
       (let [winch?        (resized?)
             [trows tcols] (if (sample-size? winch? (resize-armed?) poll-frame)
                             (term-size)
                             tdims-last)
-            [rows cols]   (cap-dims trows tcols max-rows max-cols)
-            px2?          (and auto? (php/=== 2 (:px cal)))]
+            [rows cols]   (cap-dims trows tcols max-rows max-cols)]
         (music/tick-music!)
         (redraw-if-resized dims rows cols)
         ;; Re-arm mouse reporting (#288) on a resize or on the periodic
@@ -1122,15 +1070,12 @@
           (sync-gpm! (and (not (demo/replaying?)) (:mouse (:settings world))))
           (when (and (:mouse (:settings world)) (rearm-mouse? poll-frame (not= [rows cols] dims)))
             (rearm-mouse!)))
-        (let [draw?        (game-frame-redraw? world rows cols px2? drawn)
-              render-start (php/microtime true)
-              _draw        (when draw? (draw-frame world fps frame-ms rows cols px2?))
-              render-ms    (php/* (php/- (php/microtime true) render-start) 1000.0)
-              _sleep       (adaptive-sleep! render-start cols rows)
-              cal'         (if draw? (next-cal cal auto? trows tcols render-ms) cal)
-              drawn'       (if (:paused world) [world rows cols px2?] nil)]
+        (when (game-frame-redraw? world rows cols drawn)
+          (draw-frame world fps frame-ms rows cols))
+        (wait-until! deadline)
+        (let [drawn' (if (:paused world) [world rows cols] nil)]
           (let [live-keys (drain-keys (not (:paused world)))
-                now       (php/microtime true)
+                now       (clock)
                 ;; Clamp the raw per-frame dt (#278) so one stalled frame
                 ;; can't translate the player a full move-speed*dt step in
                 ;; the un-swept physics tick (tunnelling through 1-thick
@@ -1260,7 +1205,7 @@
                   (:pause-action world')
                   (do (persist-settings! world')
                       (result-end (:pause-action world') world' t-start now))
-                  (php/<= (:lives world') 0) (do (death-beat! world' fps frame-ms rows cols px2?)
+                  (php/<= (:lives world') 0) (do (death-beat! world' fps frame-ms rows cols)
                                                  (result-end :game-over world' t-start now))
                   (on-door? world')          (do (play-door-sfx world')
                                                  (door-result world' t-start now))
@@ -1268,7 +1213,7 @@
                                                     (fps-from-ms ms)
                                                     now-keys
                                                     [rows cols]
-                                                    cal'
+                                                    (next-deadline deadline now)
                                                     drawn'
                                                     (:pos look)
                                                     size
@@ -1528,11 +1473,8 @@
    the original UTC date and seed. `demo-phase` (nil for normal play, 1..4 for
    the tech-talk showcase) applies a per-phase world transform after
    build-world (see phel-doom.demo.phases/apply-phase). `max-rows` /
-   `max-cols` (from --max-rows / --max-cols; -1 = unset → auto
-   pixel-scale, 0 = fill at full detail, N = fixed inset cap) clamp the
-   per-frame render size. In auto mode the render always fills the
-   terminal: the game-loop measures the machine and pixel-doubles the
-   scene when full detail can't hold a smooth framerate."
+   `max-cols` (from --max-rows / --max-cols) cap the rendered size; 0 or
+   less fills the terminal."
   [diff god? armory? full-map? demo-phase start-level init-seed init-settings
    max-rows max-cols & [saved daily]]
   (loop [level       (php/max 1 (php/min num-levels (or start-level 1)))
@@ -1792,15 +1734,10 @@
       (:difficulty settings))))
 
 (defn- opt-int
-  "Coerce a CLI render-size-cap option to an int. nil / empty (the flag
-   was not passed) → -1, the 'auto' sentinel: when BOTH axes are -1 the
-   game-loop auto-calibrates the render pixel scale (full terminal
-   always). An explicit value wins: 0 = fill the terminal at full
-   detail (opts out of auto), a positive N inset-caps that axis to N."
+  "A --max-cols / --max-rows value as an int; 0, meaning no cap, when the flag
+   was not passed."
   [raw]
-  (if (or (nil? raw) (= raw ""))
-    -1
-    (php/max 0 (php/intval raw))))
+  (php/intval (or raw 0)))
 
 (defn teardown!
   "Give the terminal and the OS back: stop the music process, drop any
@@ -1819,9 +1756,9 @@
   (restore!))
 
 (defn daily-conflict [options]
-  (some (fn [key]
-          (let [value (get options key)]
-            (when (and value (not= "" value)) (str "--" (name key)))))
+  (some (fn [option]
+          (let [value (get options option)]
+            (when (and value (not= "" value)) (str "--" (name option)))))
         [:seed :level :difficulty :god :armory :full-map :record :demo]))
 
 (defn- run-standalone [custom initial-settings difficulty seed god? armory? full-map? max-rows max-cols]
@@ -1875,11 +1812,6 @@
                       (nil? lv-raw) nil
                       (= lv-raw "") nil
                       :else         (php/intval lv-raw))
-        ;; Render-size caps (--max-cols / --max-rows). Unset → -1 on both
-        ;; → the game-loop auto-calibrates the pixel scale (full screen,
-        ;; pixel-doubled when the machine needs it). An explicit 0 fills
-        ;; the terminal at full detail (opts out of auto); a positive
-        ;; value inset-caps that axis, leaving a blank border.
         max-cols    (opt-int (cli/opt ctx "max-cols"))
         max-rows    (opt-int (cli/opt ctx "max-rows"))
         ;; Demo (issue #64): --demo replays a recorded run (forces its
@@ -2108,10 +2040,10 @@
            :default ""}
           {:name    "max-cols"
            :mode    :optional
-           :doc     "Cap the render width to N columns (surplus becomes a blank inset border). Unset (default) fills the terminal and auto-picks the pixel detail for a smooth framerate; 0 forces full terminal at full detail; N caps to N."
+           :doc     "Cap the render width to N columns, leaving a blank border. Unset or 0 fills the terminal."
            :default ""}
           {:name    "max-rows"
            :mode    :optional
-           :doc     "Cap the render height to N rows (surplus becomes a blank inset border). Unset (default) fills the terminal (auto pixel detail); 0 forces full terminal at full detail; N caps to N."
+           :doc     "Cap the render height to N rows, leaving a blank border. Unset or 0 fills the terminal."
            :default ""}]
    :run  run-play})

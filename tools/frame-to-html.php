@@ -82,41 +82,61 @@ foreach ($tokens as $tok) {
     }
 }
 
-// Emit: merge adjacent cells with identical attrs into one span.
-$out = [];
-foreach ($grid as $cells) {
-    $html = ''; $run = ''; $cur = null;
-    $flush = function () use (&$html, &$run, &$cur) {
-        if ($run === '') return;
-        $esc = htmlspecialchars($run, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        [$f, $b, $bo] = $cur;
-        $style = '';
-        if ($f) $style .= "color:$f;";
-        if ($b) $style .= "background:$b;";
-        if ($bo) $style .= "font-weight:bold;";
-        $html .= $style === '' ? $esc : "<span style=\"$style\">$esc</span>";
-        $run = '';
-    };
-    foreach ($cells as [$ch, $f, $b, $bo]) {
-        $attrs = [$f, $b, $bo];
-        if ($cur !== null && $attrs !== $cur) $flush();
-        $cur = $attrs;
-        $run .= $ch;
+const CELL_W = 8;
+const CELL_H = 15;
+
+// Which quarters of the cell a block glyph fills: TL 8, TR 4, BL 2, BR 1.
+$quarters = array_flip(mb_str_split(' ▗▖▄▝▐▞▟▘▚▌▙▀▜▛█'));
+
+// Blocks are drawn as colours, not with the font: that is what iTerm2, kitty,
+// WezTerm, Ghostty and VS Code do, and a font leaves hairlines between cells.
+$paint = static function (int $mask, string $fg, string $bg): string {
+    [$tl, $tr, $bl, $br] = array_map(static fn(int $bit): string => ($mask & $bit) !== 0 ? $fg : $bg, [8, 4, 2, 1]);
+    if ($tl === $tr && $bl === $br) {
+        return $tl === $bl ? $tl : "linear-gradient($tl 50%,$bl 0)";
     }
-    $flush();
-    $out[] = $html;
+
+    return "linear-gradient(90deg,$tl 50%,$tr 0) 0 0/100% 50% no-repeat,linear-gradient(90deg,$bl 50%,$br 0) 0 100%/100% 50% no-repeat";
+};
+
+// Every run of like cells becomes one box of a fixed size, so nothing drifts
+// when a glyph comes from another font.
+$html = '';
+foreach ($grid as $cells) {
+    $boxes = [];
+    foreach ($cells as [$ch, $fg, $bg, $bold]) {
+        $mask = $quarters[$ch] ?? null;
+        $style = $mask === null
+            ? 'color:' . ($fg ?? '#d8d8d8') . ';background:' . ($bg ?? '#000') . ($bold ? ';font-weight:bold' : '')
+            : 'background:' . $paint($mask, $fg ?? '#d8d8d8', $bg ?? '#000');
+        $text = $mask === null ? $ch : '';
+        // Left and right halves would stretch over a run, and a glyph outside
+        // ASCII can be wider than its cell.
+        $single = str_contains($style, '90deg') || \strlen($text) > 1;
+        $last = array_key_last($boxes);
+        if ($last !== null && !$single && $boxes[$last]['style'] === $style && $boxes[$last]['open'] && ($boxes[$last]['text'] === '') === ($text === '')) {
+            $boxes[$last]['text'] .= $text;
+            ++$boxes[$last]['cells'];
+            continue;
+        }
+        $boxes[] = ['style' => $style, 'text' => $text, 'cells' => 1, 'open' => !$single];
+    }
+    $row = '';
+    foreach ($boxes as $box) {
+        $row .= sprintf('<i style="width:%dpx;%s">%s</i>', $box['cells'] * CELL_W, $box['style'], htmlspecialchars($box['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
+    }
+    $html .= "<div>$row</div>\n";
 }
 
-$body = implode("\n", $out);
+$width = $COLS * CELL_W;
+$cellWidth = CELL_W;
+$cellHeight = CELL_H;
 echo <<<HTML
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
 html,body{margin:0;padding:0;background:#000}
-pre{
-  margin:0; padding:0;
-  font-family:"Menlo","DejaVu Sans Mono",monospace;
-  font-size:13px; line-height:15px; letter-spacing:0;
-  background:#000; color:#d8d8d8;
-}
-</style></head><body><pre>$body</pre></body></html>
+body{width:{$width}px;font:13px/{$cellHeight}px "Menlo","DejaVu Sans Mono",monospace;letter-spacing:calc({$cellWidth}px - 1ch)}
+div{height:{$cellHeight}px;white-space:pre;display:flex}
+i{height:{$cellHeight}px;font-style:normal;flex:none}
+</style></head><body>$html</body></html>
 HTML;

@@ -53,7 +53,9 @@ tools/frame-shot.sh tools/shots/showcase.phel /tmp/showcase.png
 
 `tools/shots/showcase.phel` renders a deterministic frame with the message line, first-run key hints, an enemy mid-windup, a red hostile reticle, the full HUD strip and the minimap. Any script that writes raw ANSI to its first CLI argument works the same way. `tools/frame-to-html.php` emulates the terminal cell grid, then headless Chrome takes the PNG. Without Chrome you still get the HTML.
 
-A dotted teal outline around the gun is the `:steel` floor theme showing through the sprite's transparent gaps. Some fonts render keycard glyphs as boxes; use the **HUD glyphs** setting to change them.
+`tools/shots/landing.phel` is the picture on the landing page. Take it again when the look of the game changes, and save the same picture as a lossless `site/screenshot.webp`.
+
+The converter draws block characters as exact squares, like iTerm2, kitty, WezTerm and Ghostty do. macOS Terminal draws them from the font, slightly smaller than the cell, so check changes to the encoder or an overlay in a real terminal too. Some fonts render keycard glyphs as boxes; use the **HUD glyphs** setting to change them.
 
 ## Agent instructions
 

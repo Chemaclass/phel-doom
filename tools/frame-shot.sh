@@ -59,7 +59,7 @@ fi
 
 "$chrome" --headless --disable-gpu \
   --screenshot="$out" \
-  --window-size=$((cols * 9)),$((rows * 20)) \
+  --window-size=$((cols * 8)),$((rows * 15)) \
   --force-device-scale-factor=2 \
   "file://$tmp/frame.html" >/dev/null 2>&1
 

@@ -25,4 +25,6 @@ php build/out/phel-doom.phar --version
 
 It is a ~100-line `Phar` script: no external tool, no network fetch, no mutation of `vendor/`. The one dev dependency (var-dumper, ~200 KB) ships as dead weight, because pruning it would mean regenerating a `--no-dev` autoloader. Levels are procedural and art and sound are baked into Phel data files, so there are no external assets to bundle.
 
+CI packs and starts the PHAR on every push, so a broken download shows before a release.
+
 The version comes from `src/core/version.phel` (also shown in the start menu and credits). `tools/release.sh` bumps it. The build stamps nothing.

@@ -40,14 +40,8 @@ if (!is_file($root . '/out/main.php')) {
 $skipDirs = ['tests' => true, 'Tests' => true, 'test' => true, 'Test' => true,
     'docs' => true, 'doc' => true, '.github' => true];
 
-$phar = new Phar($pharFile);
-$phar->startBuffering();
-
-$rootLen = \strlen($root) + 1;
-$files = 0;
-$sourceBytes = 0;
-
-$addTree = static function (string $dir) use ($root, $rootLen, $skipDirs, $phar, &$files, &$sourceBytes): void {
+// Path inside the PHAR => file on disk.
+$collect = static function (string $dir) use ($root, $skipDirs): array {
     $filter = static function (SplFileInfo $cur) use ($skipDirs): bool {
         if ($cur->isDir()) {
             return !isset($skipDirs[$cur->getBasename()]);
@@ -64,23 +58,36 @@ $addTree = static function (string $dir) use ($root, $rootLen, $skipDirs, $phar,
         ),
     );
 
+    $found = [];
     foreach ($it as $f) {
-        if (!$f->isFile()) {
-            continue;
+        if ($f->isFile()) {
+            $found[substr($f->getPathname(), \strlen($root) + 1)] = $f->getPathname();
         }
-        $phar->addFile($f->getPathname(), substr($f->getPathname(), $rootLen));
-        ++$files;
-        $sourceBytes += (int) $f->getSize();
     }
+
+    return $found;
 };
 
-$addTree($root . '/out');
-$addTree($root . '/vendor');
+$files = $collect($root . '/out') + $collect($root . '/vendor');
+
+$phar = new Phar($pharFile);
+$phar->startBuffering();
+// In one call: addFile() writes the whole archive again for every file, even
+// while buffering, and 3,000 files then take many minutes.
+$phar->buildFromIterator(new ArrayIterator($files));
+
+$minPhp = ltrim(json_decode((string) file_get_contents($root . '/composer.json'), true)['require']['php'], '>=^~ ');
 
 // Stub maps the PHAR and runs out/main.php, whose own require of
 // ../vendor/autoload.php resolves to phar://phel-doom.phar/vendor/autoload.php.
+// It checks the PHP version first, in syntax any PHP can read: Composer checks
+// it too, but answers with a stack trace.
 $phar->setStub(
     "#!/usr/bin/env php\n<?php\n"
+    . "if (version_compare(PHP_VERSION, '$minPhp', '<')) {\n"
+    . "    fwrite(STDERR, 'phel-doom needs PHP $minPhp or newer. This is PHP ' . PHP_VERSION . \".\\n\");\n"
+    . "    exit(1);\n"
+    . "}\n"
     . "Phar::mapPhar('phel-doom.phar');\n"
     . "require 'phar://phel-doom.phar/out/main.php';\n"
     . "__HALT_COMPILER();\n",
@@ -91,9 +98,10 @@ $phar->setSignatureAlgorithm(Phar::SHA256);
 $phar->stopBuffering();
 chmod($pharFile, 0o755);
 
+$sourceBytes = array_sum(array_map(filesize(...), $files));
 printf(
     "PHAR: %d files, %.2f MB -> %.2f MB (%.0f%% smaller)\n",
-    $files,
+    \count($files),
     $sourceBytes / 1048576,
     filesize($pharFile) / 1048576,
     (1 - filesize($pharFile) / $sourceBytes) * 100,

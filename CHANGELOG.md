@@ -71,6 +71,7 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 - A level shot hits a monster standing right in front of you. Its hit area used to sit below the crosshair at point-blank range.
 - Corpses lie on the floor and items stand on it, instead of floating at eye level.
 - The weapon no longer has a coloured outline.
+- Monsters no longer show thin stray lines in terminals that draw blocks from the font, such as macOS Terminal.
 
 ## [0.21.0] - 2026-10-26
 

@@ -54,7 +54,7 @@ overlays           -> minimap, HUD, crosshair, cues, menus
 - When the left and right halves match, the cell is `▀`: top pixel in the foreground, bottom in the background.
 - With two pixels per column and a real step between left and right (`edge-contrast`), `quadrant-mask` splits the four pixels at their average brightness and picks one of the 16 block glyphs. Fainter steps are texture grain and stay `▀`: splitting those costs bytes and makes flat walls crawl.
 
-The encoder tracks the terminal's current colours across cells and rows and sends only what changes. A cell whose two colours are the current ones swapped takes the inverse glyph instead of two escapes. Re-encoding scenes of the previous renderer this way took 27% to 39% off their bytes (2026-12-21, same picture).
+The encoder tracks the terminal's current colours across cells and rows and sends only what changes. A cell whose two colours are the current ones swapped takes the inverse glyph instead of two escapes. A cell of one colour is always a space on that background, even when the text colour already matches: some terminals draw blocks from the font, a hair smaller than the cell, so a full block would let the leftover background show as a thin line.
 
 **Overlays** follow as absolute cursor moves (`\e[r;cH`) over the finished scene. `paint-overlays` threads the `parts` array through every painter with `->`. PHP arrays pass by value, so a painter that is handed the only reference appends in place, while one named binding per step would copy the array each time.
 

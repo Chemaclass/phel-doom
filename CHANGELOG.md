@@ -13,66 +13,48 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 #### New ways to play
 
-- Press `D` on the title screen or use `--daily` for a shared offline challenge with a separate local best.
-- Press `E` on the title screen or use `--endless` to survive courtyard waves and track your best per difficulty.
-- Copy the code from the info screen to share or replay a campaign layout with `--seed`.
-
-#### Local maps
-
-- Draw, resize and playtest a room with `edit courtyard.map`. Press `W` to save.
-- Play a single ASCII map with `play --map=courtyard.map` or an ordered pack with `play --pack=example/pack.json`. Retry the current room without changing campaign saves or records.
+- **Daily challenge.** One campaign a day, the same for everyone on the same version. It works offline and keeps your best result. Press `D` on the title screen or start with `--daily`.
+- **Endless mode.** Survive growing waves in a closed arena. The game keeps your best wave on each difficulty. Press `E` or start with `--endless`.
+- **Your own maps.** Draw and test a room with `edit courtyard.map`, then play it with `play --map=courtyard.map`. Play several rooms in order with `play --pack=example/pack.json`.
+- **Shared layouts.** Press `H` to see the seed of your campaign. Start with `--seed` to play the same levels again.
 
 #### Campaign
 
-- Every level hides an optional stash. Look for a break in the wall pattern and press `F`.
-- **Level 1.** Learn to move and turn at the checkpoint. The starting view turns away from nearby walls.
-- **Level 2.** Circle the depot shelves or cut across the aisles to the loading bay.
-- **Level 3.** Cross the open courtyard or use the outer walk for cover.
-- **Level 4.** The fortress has two routes to the blue key, a hidden reward and a shortcut back to the gate. Read the sign and abandoned terminal for clues.
-- **Level 5.** Press `F` to switch shutter bays or take the outer walkway to the red key. Restore both optional relays to open the armour alcove.
-- **Level 6.** The split pillar and recessed arch help you find both routes through each loop.
-- **Level 7.** Explore three ruined chambers and return with the yellow key through either west passage.
-- **Level 8.** Follow the cathedral's paired columns or take a side hall.
-- **Level 9.** Two passages close. The centre route stays open.
-- **Level 10.** Two routes open when the boss reaches half health. Turn on **Room light** to highlight the west pillar and switches.
+- Levels 2 to 8 are redesigned, each with at least two ways through: a depot, a courtyard, a fortress, a machine hall, a labyrinth, ruins and a cathedral.
+- Level 1 teaches you to move, turn and use `F`. In level 9, two side passages close behind you. In level 10, two routes open when the boss is down to half its health.
+- Switches open a shortcut in level 4 and move shutters in level 5, where two relays unlock an armour alcove.
+- Every level hides a stash. Look for a break in the wall pattern and press `F`.
+- With **Room light** on, lamps mark the junctions in level 6 and the switches in level 10.
+- Each level opens with a line of story, and each setting has its own wall pattern.
+- The music picks up in a fight and settles after five quiet seconds. When it's quiet, steel rooms hum and water drips in mossy ones.
 
-#### Saves and progress
+#### Progress
 
-- The title screen shows your quick-save's level, difficulty and date. Press `C` to resume.
-- Press `M` on the title screen to track three campaign milestones.
-- Compare level times with your best on the same difficulty.
-
-#### Story, scenery and sound
-
-- A mysterious bell links all ten levels, one line per opening banner.
-- Wall patterns vary by theme, from vented steel panels to cracked rock in the final arena.
-- Quiet steel rooms hum. Water drips in mossy rooms.
-- The music picks up during encounters and settles after five quiet seconds.
+- Press `C` on the title screen to continue your quick-save. You see its level, difficulty and date first.
+- Press `M` to see three milestones: find a secret, clear a level unhurt, finish the campaign.
+- After each level, you see your time next to your best on that difficulty.
 
 ### Changed
 
-- The game runs on Phel 1.0 and needs PHP 8.6. On an older PHP, the download says so in one line.
-- The 3D view has twice the horizontal detail, with smoother wall edges and sharper monsters. Distant walls and floor no longer flicker as you move. **Quad detail** and **Texture filter** are now on by default, and an existing settings file switches to them once.
-- Frames take less than half the time to render and send about 40% less data. Large terminals always get full detail.
+- The game needs PHP 8.6 and runs on Phel 1.0. The download tells you when your PHP is too old.
+- The 3D view shows twice the horizontal detail. Wall edges are smoother, monsters are sharper, and distant walls and floor don't flicker as you move.
+- **Quad detail** and **Texture filter** are on by default. A settings file from an older version switches them on once, and you can turn them off again.
+- Frames take less than half the time to draw and send about 40% less data, so large terminals always get full detail.
+- **Truecolor** covers walls, doors and monsters as well as the floor.
 - Distant walls have softer outlines. The red flash on the side you were hit fades out towards the centre.
-- **Truecolor** covers walls, doors and monsters too, not only the floor.
-- The Docker image uses PHP 8.6 with `mbstring` for opening banners.
 
 ### Fixed
 
-- Each difficulty has separate campaign records. Practice runs, loaded saves and late retries no longer count.
-- The compass shows which way to turn for the key, boss or exit, even without colour.
-- At 80x24, a second help page shows all controls and the compass guide. Keyboard controls stay visible when the mouse is off or unavailable.
-- The Linux console (`TERM=linux`) distinguishes walls, floors and exits in 16 colours. It skips unsupported escape sequences and defaults to ASCII HUD symbols with sub-pixel rendering off.
-- Linux console mouse look works with gpm. The title screen warns when mouse look is unavailable.
-- `make docker-test` runs as a regular user with a UTF-8 locale and a writable cache.
-- Walls keep their shape up close. They used to be squeezed to fit the screen, and their pattern jumped as you walked.
-- Movement is even. The game dropped fractions of a millisecond every frame, which ran its clock 3% to 5% slow and made equal steps look unequal.
-- A level shot hits a monster standing right in front of you. Its hit area used to sit below the crosshair at point-blank range.
-- Corpses lie on the floor and items stand on it, instead of floating at eye level.
-- The weapon no longer has a coloured outline.
-- Monsters no longer show thin stray lines in terminals that draw blocks from the font, such as macOS Terminal.
-- Dripping blood no longer has a black edge.
+- The game clock runs at the right speed. It was 3% to 5% slow and made movement uneven.
+- Shooting straight ahead hits a monster right in front of you.
+- Walls keep their shape when you stand close to them.
+- Corpses lie on the floor and items stand on it. They used to float at eye level.
+- The weapon has no coloured outline, and dripping blood has no black edge.
+- Monsters show no stray lines in terminals that draw blocks from the font, such as macOS Terminal.
+- Each difficulty keeps its own campaign records. Practice runs, loaded saves and retries from a later level don't count.
+- The compass shows which way to turn for the key, the boss or the exit, even without colour.
+- The help fits an 80x24 terminal on two pages. Keyboard controls stay visible when the mouse is off.
+- The Linux console shows walls, floors and exits in 16 colours. Mouse look works there with gpm.
 
 ## [0.21.0] - 2026-10-26
 

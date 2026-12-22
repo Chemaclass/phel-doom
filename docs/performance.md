@@ -82,13 +82,13 @@ A scripted walk with enemies in view, CPU time per frame, median of 150 to 300 f
 
 | level, size | before | now, one pixel per column | now, default 2x2 detail |
 |---|---|---|---|
-| 3, 120x30 | 4.6 ms, 42.8 KB | 1.4 ms, 20.3 KB | 1.8 ms, 22.1 KB |
-| 8, 120x30 | 4.6 ms, 43.8 KB | 1.5 ms, 21.4 KB | 1.9 ms, 23.3 KB |
-| 3, 240x60 | 13.5 ms, 124.0 KB | 2.7 ms, 67.0 KB | 4.0 ms, 71.4 KB |
-| 8, 240x60 | 12.8 ms, 122.0 KB | 2.8 ms, 67.8 KB | 4.0 ms, 72.0 KB |
-| 3, 400x100 | 12.2 ms, 167.7 KB (at half resolution) | - | 8.8 ms, 135.0 KB |
+| 3, 120x30 | 4.6 ms, 42.8 KB | 1.4 ms, 21.1 KB | 1.8 ms, 22.9 KB |
+| 8, 120x30 | 4.6 ms, 43.8 KB | 1.5 ms, 22.3 KB | 1.9 ms, 24.3 KB |
+| 3, 240x60 | 13.5 ms, 124.0 KB | 2.7 ms, 68.6 KB | 4.0 ms, 73.0 KB |
+| 8, 240x60 | 12.8 ms, 122.0 KB | 2.8 ms, 69.3 KB | 4.0 ms, 73.6 KB |
+| 3, 400x100 | 12.2 ms, 167.7 KB (at half resolution) | - | 8.8 ms, 127.0 KB |
 
-At the same resolution, the default detail takes 29% to 41% of the time and sends 41% to 48% fewer bytes. The step adds about 0.45 ms at any size.
+At the same resolution, the default detail takes 29% to 41% of the time and sends 40% to 46% fewer bytes. The step adds about 0.45 ms at any size.
 
 ### Where the frame time goes
 
@@ -317,7 +317,7 @@ Looking up or down and head bob move the horizon, which rebuilds the backdrop: 0
 
 The renderer keeps single-slot memos (backdrop, wall surfaces, minimap plan) and per-width ray tables. A cache whose keys keep changing can grow every frame until a long session reaches the memory limit.
 
-Peak memory over a few hundred moving frames (2026-12-22): 68 MB at 120x30 and 240x60, 74 MB at 400x100, about 4 MB more with Truecolor. A default 128M `memory_limit` has room. `tests/io/render-memory-test.phel` runs 400 moving frames after a 30-frame warmup with a 256 KB budget, which catches a leak of ~640 bytes per frame.
+Peak memory over a few hundred moving frames (2026-12-22): 68 MB at 120x30 and 240x60, 74 MB at 400x100, about 4 MB more with Truecolor. A default 128M `memory_limit` has room. Those figures are for a game that is already compiled. The first start after an install compiles in the same process, and that session stays at about 740 MB (680 MB before the renderer rewrite). `tests/io/render-memory-test.phel` runs 400 moving frames after a 30-frame warmup with a 256 KB budget, which catches a leak of ~640 bytes per frame.
 
 ## Tried and rejected (do not retry)
 
@@ -355,7 +355,7 @@ Rendering improvements, oldest first.
 | 2026-09 | step write-skipping on phel 0.51 (#524) | `step-120` -29%, `step-fire-120` -32% |
 | 2026-09 | column-major wall band in `emit-scene-px1` (#526) | 120x30 -6%, 180x45 -12.5% |
 | 2026-09 | firing frame writes and grid reads (#527) | firing step -7.2% |
-| 2026-12 | the scene is painted as pixels and encoded once, with twice the horizontal detail | 120x30 4.6 -> 1.8 ms, 240x60 13.5 -> 4.0 ms, 41% to 48% fewer bytes |
+| 2026-12 | the scene is painted as pixels and encoded once, with twice the horizontal detail | 120x30 4.6 -> 1.8 ms, 240x60 13.5 -> 4.0 ms, 40% to 46% fewer bytes |
 
 Notes on the entries that still shape the code:
 

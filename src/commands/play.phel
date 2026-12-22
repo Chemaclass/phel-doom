@@ -30,7 +30,7 @@
                                           read-perf-snapshot scene-rows
                                           render-start-menu render-awards! render-milestones! render-settings!
                                           render-custom-screen render-endless-screen render-death-screen render-victory-screen
-                                          render-intermission-screen])
+                                          render-intermission-screen prepare!])
   (:require phel-doom.io.input    :refer [term-size init-input! restore! sync-gpm! drain-keys rearm-mouse! terminal-program terminal-type linux-console? start-menu-notice mouse-usable? install-signal-handlers! install-resize-handler! resized? resize-armed? interrupted?]))
 
 ;; ---------------------------------------------------------------------
@@ -812,8 +812,14 @@
      :truecolor            (boolean (:truecolor (:settings world)))
      :quad                 (boolean (:quad (:settings world)))}))
 
+(defn- clock
+  "Seconds on a clock that only moves forward. The wall clock can be set back,
+   and the loop would then sleep until it caught up."
+  []
+  (php// (php/hrtime true) 1.0e9))
+
 (defn ms-since
-  "Milliseconds between two microtime samples, to the microsecond. Whole
+  "Milliseconds between two `clock` samples, to the microsecond. Whole
    milliseconds are too coarse at 120 fps: dropping the fraction ran the game
    clock 3% to 5% slow and made even motion step unevenly."
   [^float t-then ^float t-now]
@@ -965,11 +971,11 @@
     (drain-keys)))
 
 (defn- wait-until!
-  "Sleep until `deadline` (seconds, as `microtime`), yielding the CPU for at
+  "Sleep until `deadline` (seconds, as `clock`), yielding the CPU for at
    least `min-yield-us` when it has already passed."
   [^float deadline]
   (php/usleep (php/max min-yield-us
-                       (php/intval (php/* 1000000.0 (php/- deadline (php/microtime true)))))))
+                       (php/intval (php/* 1000000.0 (php/- deadline (clock)))))))
 
 (def quick-save-slot
   "Slot F5/F9 quick-save + quick-load use. Slots 1-9 exist in
@@ -991,7 +997,12 @@
            :settings-cursor (:settings-cursor current))
     current))
 
-(defn- handle-save-load
+(defn- prepare-level!
+  "Let the renderer build what this world needs before it is drawn."
+  [world]
+  (prepare! world (frame-stats world 0 0)))
+
+(defn handle-save-load
   "F5 saves the current world to the quick-save slot; F9 loads it back
    (swapping the whole world). Both stamp a brief `:save-flash-*` HUD
    cue. File IO lives here in the loop, never in the pure tick."
@@ -1003,8 +1014,11 @@
       (assoc world :save-flash-secs save-flash-seconds
              :save-flash-msg (if ok "SAVED" "SAVE FAILED")))
     (:load edges)
-    (let [loaded (load-game quick-save-slot)]
-      (assoc (adopt-loaded-world world loaded)
+    (let [loaded (load-game quick-save-slot)
+          world' (adopt-loaded-world world loaded)]
+      ;; The save can be from another level, with other monsters.
+      (when loaded (prepare-level! world'))
+      (assoc world'
              :save-flash-secs save-flash-seconds :save-flash-msg (if loaded "LOADED" "NO SAVE")))
     :else                                  world))
 
@@ -1015,7 +1029,8 @@
   (music/set-arrangement! (music-arrangement world0))
   (music/sync-music! (:sound-on world0))
   (if (:paused world0) (music/pause-music!) (music/resume-music!))
-  (let [t-start (php/microtime true)]
+  (prepare-level! world0)
+  (let [t-start (clock)]
     (loop [world      world0
            t-last     t-start
            frame-ms   0
@@ -1055,12 +1070,12 @@
           (sync-gpm! (and (not (demo/replaying?)) (:mouse (:settings world))))
           (when (and (:mouse (:settings world)) (rearm-mouse? poll-frame (not= [rows cols] dims)))
             (rearm-mouse!)))
-        (let [_draw  (when (game-frame-redraw? world rows cols drawn)
-                       (draw-frame world fps frame-ms rows cols))
-              _wait  (wait-until! deadline)
-              drawn' (if (:paused world) [world rows cols] nil)]
+        (when (game-frame-redraw? world rows cols drawn)
+          (draw-frame world fps frame-ms rows cols))
+        (wait-until! deadline)
+        (let [drawn' (if (:paused world) [world rows cols] nil)]
           (let [live-keys (drain-keys (not (:paused world)))
-                now       (php/microtime true)
+                now       (clock)
                 ;; Clamp the raw per-frame dt (#278) so one stalled frame
                 ;; can't translate the player a full move-speed*dt step in
                 ;; the un-swept physics tick (tunnelling through 1-thick

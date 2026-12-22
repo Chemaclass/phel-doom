@@ -1,6 +1,6 @@
 (ns phel-doom-tests.io.enemy-sprite-test
   (:require phel.test :refer [deftest is])
-  (:require phel-doom.io.render.enemy-sprite :refer [sprite-for-type sprite-for-type-lod sprite-mips attack-mips])
+  (:require phel-doom.io.render.enemy-sprite :refer [prepare-sprites! sprite-for-type sprite-for-type-lod sprite-mips attack-mips])
   (:require phel-doom.io.render.enemy-sprites-data :refer [enemy-sprites projectile-sprites death-sprites blood-sprites pickup-sprites]))
 
 ;; ---------------------------------------------------------------------
@@ -68,7 +68,7 @@
   ;; quarter (head region). Under the old min-opaque=2 double box-filter
   ;; the head row could go fully transparent; with min-opaque=1 it does
   ;; not, so the imp head stays visible at far range.
-  (let [m2  (:m2 (get sprite-mips :imp))
+  (let [m2  (:m2 @(get sprite-mips :imp))
         sw  (:w m2)
         px  (:px m2)
         ;; Count opaque texels in the top two rows of the quarter-res sprite.
@@ -89,7 +89,7 @@
   ;;   codes 232-255 = gray ramp lum 8-248; code 196 = red lum~76;
   ;;   code 226 = yellow lum~225; code 248+ -> lum >= 228 (bright).
   ;;   dark codes: <= 235 (gray ramp lum <= 38) or 16 (rgb 0,0,0).
-  (let [m2         (:m2 (get sprite-mips :imp))
+  (let [m2         (:m2 @(get sprite-mips :imp))
         px         (:px m2)
         sw         (:w m2)
         sh         (:h m2)
@@ -125,7 +125,7 @@
   ;; on the left) contains at least one code from a darker palette region
   ;; than the sprite's overall brightest code. This is an indirect guard:
   ;; it would only pass if at least some edge darkening occurred.
-  (let [m2       (:m2 (get sprite-mips :imp))
+  (let [m2       (:m2 @(get sprite-mips :imp))
         sw       (:w m2)
         sh       (:h m2)
         px       (:px m2)
@@ -162,23 +162,42 @@
 (deftest test-sprite-mips-built-for-every-sprite
   (foreach [t [:imp :demon :caco :baron :cyber :revenant :archvile :mancubus]]
     (let [base (sprite-for-type t)
-          m1   (:m1 (get sprite-mips t))
-          m2   (:m2 (get sprite-mips t))]
+          m1   (:m1 @(get sprite-mips t))
+          m2   (:m2 @(get sprite-mips t))]
       (is (= (php/intdiv (php/+ (:h base) 1) 2) (:h m1)) (str (name t) " m1 half height"))
       (is (= (php/intdiv (php/+ (:h m1) 1) 2) (:h m2)) (str (name t) " m2 quarter height")))))
 
 (deftest test-sprite-for-type-lod-picks-levels
-  (let [base (sprite-for-type :imp)
-        sh   (:h base)]
-    ;; tall on screen -> native; >= 1.5x oversample -> m1; >= 3x -> m2
-    (is (= sh (:h (sprite-for-type-lod :imp sh))) "near keeps native res")
-    (is (= (:h (:m1 (get sprite-mips :imp)))
-           (:h (sprite-for-type-lod :imp (php/intdiv sh 2))))
-        "2x oversample picks the half mip")
-    (is (= (:h (:m2 (get sprite-mips :imp)))
-           (:h (sprite-for-type-lod :imp (php/intdiv sh 4))))
-        "4x oversample picks the quarter mip")
+  (let [base   (sprite-for-type :imp)
+        rows   (:h base)
+        copies @(get sprite-mips :imp)]
+    (is (php/=== base (sprite-for-type-lod :imp rows)) "near: the baked sprite")
+    (is (php/=== (:m1 copies) (sprite-for-type-lod :imp (php/intdiv rows 2))))
+    (is (php/=== (:m2 copies) (sprite-for-type-lod :imp (php/intdiv rows 4))))
     (is (nil? (sprite-for-type-lod :not-a-monster 10)) "unknown type nil")))
+
+(deftest test-two-pixels-per-column-get-twice-the-columns
+  ;; Else 2x2 detail would show monsters no sharper than one pixel per column.
+  (let [base (sprite-for-type :imp)]
+    (foreach [part [2 4]]
+      (let [rows   (php/intdiv (:h base) part)
+            narrow (sprite-for-type-lod :imp rows nil false)
+            wide   (sprite-for-type-lod :imp rows nil true)]
+        (is (= (:h narrow) (:h wide)))
+        (is (= (* 2 (:w narrow)) (:w wide)))
+        (is (= (:aspect narrow) (:aspect wide)) "both look equally wide on screen")))
+    (is (php/=== (sprite-for-type-lod :imp 5 nil false) (sprite-for-type-lod :imp 5 nil true))
+        "far away a quarter of the columns is enough")))
+
+(deftest test-prepare-builds-the-copies-of-these-types-only
+  (let [resting   {:caco (delay :copies) :demon (delay :copies) :imp (delay :copies)}
+        attacking {:demon (delay :copies)}
+        built     (fn [table] (set (filter (fn [sid] (realized? (get table sid))) (keys table))))]
+    (with-redefs [sprite-mips resting
+                  attack-mips attacking]
+      (prepare-sprites! [:caco :pinky :not-a-monster nil]))
+    (is (= #{:caco :demon} (built resting)))
+    (is (= #{:demon} (built attacking)))))
 
 ;; ---------------------------------------------------------------------
 ;; Palette correctness guards (three invariants):
@@ -246,5 +265,5 @@
 
 (deftest test-attack-mips-cover-every-baked-pose
   (foreach [sid (keys attack-mips)]
-    (is (some? (:m1 (get attack-mips sid))) (str sid " m1"))
-    (is (some? (:m2 (get attack-mips sid))) (str sid " m2"))))
+    (is (some? (:m1 @(get attack-mips sid))) (str sid " m1"))
+    (is (some? (:m2 @(get attack-mips sid))) (str sid " m2"))))

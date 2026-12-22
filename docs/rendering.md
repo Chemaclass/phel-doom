@@ -22,7 +22,7 @@ Callers require the facade `phel-doom.io.render` (`src/io/render.phel`), not a s
 | `...render.paint` | `paint.phel` | Overlays: crosshair, vignettes, badges, messages, HUD strips. |
 | `...render.screens` | `screens.phel` | Start menu, settings page, intermission, death and victory screens. |
 | `...render.editor` | `editor.phel` | Scroll the room around the cursor and mark invalid cells. |
-| `...render.buffer` | `buffer.phel` | php-array macros for the overlay painters (`buf-mk` / `buf-set` / `buf-push`). |
+| `...render.buffer` | `buffer.phel` | php-array macros for the overlay painters (`buf-mk` / `buf-push`). |
 
 `*_data.phel` files hold baked assets. Their pixels are native php arrays, because a persistent vector dispatches a method call per texel.
 
@@ -39,7 +39,7 @@ paint-walls!       -> wall bands; records each column's first wall and floor row
 paint-floor!       -> textured ground below the walls
 paint-seams!       -> dark lines where walls meet floor and sky
 paint-billboards!  -> sprites, far to near (or paint-text-art!)
-wash-blood!        -> the red damage band
+wash-blood!        -> the red damage wash, dissolving away from the edge that was hit
 paint-weapon!      -> the gun
 encode-canvas!     -> canvas -> glyphs and colour escapes
 overlays           -> minimap, HUD, crosshair, cues, menus
@@ -54,7 +54,7 @@ overlays           -> minimap, HUD, crosshair, cues, menus
 - When the left and right halves match, the cell is `▀`: top pixel in the foreground, bottom in the background.
 - With two pixels per column and a real step between left and right (`edge-contrast`), `quadrant-mask` splits the four pixels at their average brightness and picks one of the 16 block glyphs. Fainter steps are texture grain and stay `▀`: splitting those costs bytes and makes flat walls crawl.
 
-The encoder tracks the terminal's current colours across cells and rows and sends only what changes. A cell whose two colours are the current ones swapped takes the inverse glyph instead of two escapes. Against a full colour pair per cell that is 27% to 39% fewer bytes for the same picture.
+The encoder tracks the terminal's current colours across cells and rows and sends only what changes. A cell whose two colours are the current ones swapped takes the inverse glyph instead of two escapes. Re-encoding scenes of the previous renderer this way took 27% to 39% off their bytes (2026-12-21, same picture).
 
 **Overlays** follow as absolute cursor moves (`\e[r;cH`) over the finished scene. `paint-overlays` threads the `parts` array through every painter with `->`. PHP arrays pass by value, so a painter that is handed the only reference appends in place, while one named binding per step would copy the array each time.
 
@@ -113,7 +113,7 @@ A distant wall skips texels, and which ones it hits changes with every step, so 
 
 ### Edges
 
-`paint-seams!` traces where walls meet the floor and the sky: the last wall row 16 grey steps darker, the rows on either side 8, the top edge 5. Coloured surfaces scale toward black instead, because subtracting from a colour code jumps hue (amber 166 - 16 = green 150). Edges outside the screen are skipped.
+`paint-seams!` traces where walls meet the floor and the sky: the last wall row 16 grey steps darker, the rows on either side 8, the top edge 5. A wall of 16 pixel rows or fewer gets softer lines (8 and 5): full ones would land on black and be half of the picture. Coloured surfaces scale toward black instead, because subtracting from a colour code jumps hue (amber 166 - 16 = green 150). Edges outside the screen are skipped.
 
 ## Floor
 
@@ -125,7 +125,7 @@ The texture is the base stone with its contrast halved: at a grazing angle, full
 
 Every surface fades toward a near-neutral grey haze, not black, along a normalised ACES-like filmic curve: the toe keeps shadow contrast, the shoulder rolls off highlights. Far surfaces converge on the haze, so depth reads "far" rather than "dark". Light works the other way: it cuts through the haze, so bright stone gets brighter and dark joints get darker.
 
-`ink.phel` bakes the fades at load, as `:fade` (level -> code -> pixel). With 256 colours there are 24 levels, re-quantized with `nearest-256`, and the haze (112/112/120) stays neutral. The palette has no "barely cool" mid-grey: anything bluer jumps to cube 95/95/135, which read as a blue band through far openings. Truecolor has no such limit (#419). It has 64 levels and a cooler haze of the same brightness (104/110/130), and its tables are only built for a player who turns it on. `PHEL_DOOM_FLAT_FOG=1` restores the linear fade to black.
+`ink.phel` bakes the fades at load, as `:fade` (level -> code -> pixel). With 256 colours there are 24 levels, re-quantized with `nearest-256`, and the haze (112/112/120) stays neutral. The palette has no "barely cool" mid-grey: anything bluer jumps to cube 95/95/135, which read as a blue band through far openings. Truecolor has no such limit (#419). It has 64 levels and a cooler haze of the same brightness (104/110/130), and its tables are only built for a player who turns it on, before the level starts. `PHEL_DOOM_FLAT_FOG=1` restores the linear fade to black.
 
 ## Opening banner
 
@@ -143,7 +143,7 @@ The story needs ten scene rows and enough columns for its text, eight spaces and
 |---------|---------|--------------|--------|
 | Sub-pixel (`:subpixel`) | on | `PHEL_DOOM_NO_SUBPIXEL=1` / `PHEL_DOOM_SUBPIXEL=1` | Two pixels per cell. Off: one colour per cell for sky, walls, floor and edge lines. Sprites and the weapon still use half blocks. |
 | Quad detail (`:quad`) | on | `PHEL_DOOM_QUAD=1` / `PHEL_DOOM_NO_QUAD=1` | Two pixels and two rays per column, drawn with 2x2 glyphs. Needs Sub-pixel on and Low detail off. |
-| Texture filter (`:texmip`) | on | `PHEL_DOOM_TEXMIP=1` | Shrunk textures at a distance. |
+| Texture filter (`:texmip`) | on | `PHEL_DOOM_TEXMIP=1` / `PHEL_DOOM_NO_TEXMIP=1` | Shrunk textures at a distance. |
 | Low detail (`:fast-walls`) | off | `PHEL_DOOM_FLAT_WALLTEX=1` | One sample per cell inside walls and floor. Edges and sprites keep two pixels per cell. |
 | Truecolor (`:truecolor`) | off | `PHEL_DOOM_TRUECOLOR=1` / `PHEL_DOOM_NO_TRUECOLOR=1` | 24-bit fog in 64 steps, on everything. About 60% more bytes per frame. |
 | Room light (`:light`) | off | none | Per-cell light in the wall shade. |
@@ -156,7 +156,7 @@ Flags for comparing costs: `PHEL_DOOM_FLAT_WALLS`, `PHEL_DOOM_FLAT_FLOOR`, `PHEL
 
 **Head bob (#411)** adds `projection/bob-rows` to the same shift: `round(intensity * 0.05 * rows * sin(phase))`. `:bob-phase` is distance-driven in `core/physics.phel`. The bob stays out of the hit gate (`combat/aim-pr`), so a nod never moves where a shot lands.
 
-**Weapon bob (#412)** moves the viewmodel on the same phase: `weapon-bob-rows` (`abs(sin)`, so the gun dips and never rises) and `weapon-bob-cols` (sway, clamped on screen). The muzzle flash follows.
+**Weapon bob (#412)** moves the viewmodel on the same phase: `weapon-bob-rows` (`abs(sin)`, so the gun dips and never rises) and `weapon-bob-cols` (sway, cropped at the screen edge). The muzzle flash follows.
 
 Every term is exactly 0 at `pitch = 0`, `intensity = 0` or `phase = 0`, so a level, resting or bob-off frame is byte-identical.
 
@@ -172,7 +172,7 @@ Every term is exactly 0 at `pitch = 0`, `intensity = 0` or `phase = 0`, so a lev
 - **Pickups** (17 kinds) stand on the floor at 45% of a wall's height, larger than life so they read across a room, up to 16 terminal rows.
 - **Fireballs** and **shot tracers** fly at eye height.
 
-**Which frame.** `enemy-sprite/sprite-type-map` maps `:type` to a sprite; pinky and spectre reuse `:demon`. `sprite-for-type-lod` picks a smaller copy with distance: m2 (quarter size) when the source is at least 3x the height on screen, m1 (half) at 1.5x, else native. Averaging twice hurts small billboards, so m2 adds three passes: `min-opaque=1` (keeps horns and limbs), `contrast-stretch` (restores the compressed brightness range) and `silhouette-darken` (a 1-pixel dark outline).
+**Which frame.** `enemy-sprite/sprite-type-map` maps `:type` to a sprite; pinky and spectre reuse `:demon`. `sprite-for-type-lod` picks a smaller copy with distance: a half when the source is at least 1.5x the height on screen, a quarter at 3x, else the baked one. With two pixels per column it takes a copy that is only shorter, with twice the columns, or 2x2 detail would not show on monsters. Averaging twice hurts small billboards, so the smallest copies get three passes: `min-opaque=1` (keeps horns and limbs), `contrast-stretch` (restores the compressed brightness range) and `silhouette-darken` (a 1-pixel dark outline). One pose takes 4 to 9 ms to build, so `prepare!` builds the copies a level needs (`types-ahead`) before its first frame.
 
 **Fog.** Sprites fade half as much as walls: `body-fade = min(0.65, (d/max-depth)² + damage * 0.35)`, at half strength. Dark sprites keep their shading, a monster at full range stays readable, and a wounded one looks darker.
 
@@ -262,7 +262,7 @@ The 3D view has no decorative blinks or strobes, for everyone. Cues without info
 
 - **Removed:** the lights-flicker scanlines, the blinking SGR-5 door-eye, and the jump-scare skull in the face overlay, with their drivers and state. `enemy/tick-scare` stays for its audio half (`:silence-tick?`).
 - **Held steady:** doors, the boss door and the minimap door glyph; the aggro head colour; the heartbeat edge (dim red at 4 HP or less); the berserk border; the low-ammo, rear-warning and reload labels (`reload-reminder-visible?` has no blink cadence); the berserk and invuln badges; the `JAMMED` chip; the hearts strip.
-- **Kept:** single-shot feedback (hit vignette, kill flash, CLICK, crosshair hit-marker, see [combat.md](combat.md)) and the gentle two-shade pickup glow.
+- **Kept:** single-shot feedback (hit vignette, kill flash, CLICK, crosshair hit-marker, see [combat.md](combat.md)) and, in text art, the gentle two-shade pickup glow.
 
 There is no `\e[5` hardware-blink SGR under `src/io/render/`. None of this touches the per-pixel loops.
 

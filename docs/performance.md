@@ -52,8 +52,8 @@ Under heavy load (load average 5-24) the means swung by up to 78%. The #526 and 
 `tools/bench-flags.sh` benchmarks the frame with each render feature switched off, interleaved:
 
 ```sh
-tools/bench-flags.sh            # 2 passes, the frame-120 row
-tools/bench-flags.sh 3 frame-240
+tools/bench-flags.sh            # 2 passes, the shipped-120 row
+tools/bench-flags.sh 3 shipped-240
 ```
 
 Never set the flags by hand with `env $vars cmd`. zsh does not word-split an unquoted variable, so `env "A=1 B=1" cmd` sets ONE variable `A` to `"1 B=1"`. Every flag is checked with `=== "1"`, both read as off, and the run measures the default frame with a plausible number. That produced a phantom "disabling two features is 68% slower than disabling one". The script applies each config as a real assignment and refuses to run if its self-check shows the shell mangling it.
@@ -62,7 +62,7 @@ Never set the flags by hand with `env $vars cmd`. zsh does not word-split an unq
 
 Some wins are invisible in milliseconds and visible in the build. Run `composer build`, then:
 
-- **Closure count.** `grep -c 'function() use(' out/phel_doom/io/render/<module>.php` must not grow against a same-environment main build. On phel 1.0 and PHP 8.6 (2026-12-21) it reads 4 for `main.php`, 2 for `scene.php`, 11 for `hud.php`, and 0 for `encode.php` and `core/engine.php`. The count varies by compiler version, so compare builds, not fixed numbers. None may sit inside a per-pixel, per-column or per-cell `while` loop.
+- **Closure count.** `grep -c 'function() use(' out/phel_doom/io/render/<module>.php` must not grow against a same-environment main build. On phel 1.0 and PHP 8.6 (2026-12-22) it reads 3 for `main.php`, 2 for `scene.php`, 9 for `hud.php`, and 0 for `encode.php` and `core/engine.php`. The count varies by compiler version, so compare builds, not fixed numbers. None may sit inside a per-pixel, per-column or per-cell `while` loop.
 - **Map lowering.** `grep -c '->find(' out/phel_doom/core/<module>.php` confirms `^map` tags took effect.
 - **Byte identity.** A render change must keep the golden `test-frame-bytes-pinned` hashes. Their fixture has no on-screen enemy, so a change near sprites or overlays also needs an md5-per-frame sweep across modes, positions and angles.
 - **Full suite for `^:pure`.** An inliner bug once crashed only on physics, AI and projectile paths. The render hashes stayed green.
@@ -73,37 +73,39 @@ Some wins are invisible in milliseconds and visible in the build. Run `composer 
 - **Per-frame caches are invisible to the bench.** Each rev starts from a pristine world, so a cache across frames never warms. Measure those by threading a world through a few hundred frames, as the game does.
 - **The camera never moves.** Every rev draws the same picture, so a cache keyed on picture content always hits. One such cache cut a still frame by 28% and then made play four times slower ([Tried and rejected](#tried-and-rejected-do-not-retry)). Confirm any cache with a few hundred moving frames.
 - **Fixed-viewport rows never exercise resize or pitch changes.** A memo keyed on those needs its own sweep.
-- **`phel profile` breaks painters that take the canvas by reference.** It wraps every fn in one that passes arguments by value, so their writes are lost and the frame fails. Time the stages one by one instead.
+- **`phel profile` breaks painters that take the canvas by reference.** On phel 1.0.0 a helper that appends to a `^:by-ref` array leaves one item under `phel run` and none under `phel profile`. It wraps every fn in one that passes arguments by value, so their writes are lost and the frame fails. Time the stages one by one instead.
 - **Live numbers:** press **F3** in game for the cast/render split, bytes emitted and PHP memory. The overlay costs nothing when off.
 
 ## Measured numbers
 
-A scripted walk through level 3 with enemies in view, CPU time per frame, median of 150 to 300 frames (60 at 400x100). Both versions ran at the same time on the same busy laptop (2026-12-21, phel 1.0, PHP 8.6, no JIT). "Before" is the renderer that built escape strings cell by cell.
+A scripted walk with enemies in view, CPU time per frame, median of 150 to 300 frames (60 at 400x100). Both versions ran at the same time on the same laptop (2026-12-22, PHP 8.6, no JIT). "Before" is the renderer that built escape strings cell by cell, on phel 1.0.0-rc3; "now" runs on phel 1.0.0.
 
-| size | before | now, one pixel per column | now, default 2x2 detail |
+| level, size | before | now, one pixel per column | now, default 2x2 detail |
 |---|---|---|---|
-| 120x30 | 9.7 ms, 42.8 KB | 2.7 ms, 20.4 KB | 3.6 ms, 22.0 KB |
-| 240x60 | 27.6 ms, 124.0 KB | 5.5 ms, 67.0 KB | 8.0 ms, 71.0 KB |
-| 400x100 | 25.0 ms, 167.7 KB (at half resolution) | - | 15.6 ms, 133.9 KB |
+| 3, 120x30 | 4.6 ms, 42.8 KB | 1.4 ms, 20.3 KB | 1.8 ms, 22.1 KB |
+| 8, 120x30 | 4.6 ms, 43.8 KB | 1.5 ms, 21.4 KB | 1.9 ms, 23.3 KB |
+| 3, 240x60 | 13.5 ms, 124.0 KB | 2.7 ms, 67.0 KB | 4.0 ms, 71.4 KB |
+| 8, 240x60 | 12.8 ms, 122.0 KB | 2.8 ms, 67.8 KB | 4.0 ms, 72.0 KB |
+| 3, 400x100 | 12.2 ms, 167.7 KB (at half resolution) | - | 8.8 ms, 135.0 KB |
 
-The step adds about 0.9 ms at any size.
+At the same resolution, the default detail takes 29% to 41% of the time and sends 41% to 48% fewer bytes. The step adds about 0.45 ms at any size.
 
 ### Where the frame time goes
 
-Best of 12 batches per stage, default settings, one still frame of the same scene (2026-12-21). The parts do not add up exactly, because each is timed on its own.
+Best of 12 batches per stage, default settings, one still frame of the same scene (2026-12-22). A moving camera costs 15% to 35% more.
 
 | stage | 120x30 | 240x60 |
 |---|---|---|
-| `cast-frame`, two rays per column | 0.24 ms | 0.39 ms |
-| walls | 0.39 ms | 0.98 ms |
-| floor | 0.37 ms | 1.47 ms |
-| edges, sprites and weapon | 0.34 ms | 0.46 ms |
-| encoding | 0.66 ms | 2.02 ms |
-| minimap | 0.18 ms | 0.18 ms |
-| options, projections, overlays, joining the string | 0.78 ms | 1.46 ms |
-| whole frame | 2.96 ms | 6.96 ms |
+| `cast-frame`, two rays per column | 0.11 ms | 0.18 ms |
+| walls | 0.21 ms | 0.52 ms |
+| floor | 0.17 ms | 0.66 ms |
+| edges, sprites and weapon | 0.17 ms | 0.19 ms |
+| encoding | 0.29 ms | 1.36 ms |
+| minimap | 0.08 ms | 0.08 ms |
+| options, projections, overlays, joining the string | 0.33 ms | 0.38 ms |
+| whole frame | 1.37 ms | 3.37 ms |
 
-Encoding is the biggest line on a big screen, and the floor comes next. Both are a handful of array reads per pixel, so attack the number of reads.
+Encoding is the biggest line on a big screen, and the floor comes next. Both are a handful of array reads per pixel or cell, so attack the number of reads.
 
 ### Inside the step
 
@@ -242,7 +244,7 @@ The rules, as they stand on 0.53:
 
 ### Compiler call inlining (`^:pure`)
 
-`phel-config.php` builds at `withOptimizationLevel(2)`, which enables the compiler's `CallInliner`. `^:pure` on a `defn-` asserts the body is side-effect-free and lets the inliner splice a single-expression body into its call sites, dropping the `getDefinition(...)->__invoke(...)` dispatch. `src/` carries 59 `^:pure` helpers: `map/cell`, `map/wall?`, `projection/wall-px`, `enemy/in-cone?`, the AI, physics and render-math helpers.
+`phel-config.php` builds at `withOptimizationLevel(2)`, which enables the compiler's `CallInliner`. `^:pure` on a `defn-` asserts the body is side-effect-free and lets the inliner splice a single-expression body into its call sites, dropping the `getDefinition(...)->__invoke(...)` dispatch. Examples: `map/cell`, `map/wall?`, `projection/wall-px`, `enemy/in-cone?`, the AI, physics and render-math helpers.
 
 Inlining removes a PHP frame per call without changing the math. The time saved is small and lost in benchmark noise. Verify it by diffing `out/`, where the dispatch form disappears.
 
@@ -255,7 +257,7 @@ Two compiler facts shape this:
 
 #### Send only what changes
 
-The encoder remembers the terminal's current colours and sends an escape only for the half that differs, or none when the inverse glyph will do. That is 27% to 39% fewer bytes than a full colour pair per run ([rendering.md](rendering.md#how-a-frame-is-drawn)).
+The encoder remembers the terminal's current colours and sends an escape only for the half that differs, or none when the inverse glyph will do. See [rendering.md](rendering.md#how-a-frame-is-drawn).
 
 #### Skip the minimap region
 
@@ -282,7 +284,7 @@ The DDA march runs for every column of every frame, crossing ~5-8 cells per ray 
 
 ### PHP runtime: OPcache + JIT
 
-OPcache caches parsed bytecode, so startup does not re-parse `vendor/phel-lang/`. Enable it. The tracing JIT buys about 10% on the render (2026-12: 3.90 -> 3.49 ms at 120x30, 9.05 -> 8.15 ms at 240x60). The loops are array reads and small integer math, which the interpreter already runs close to its limit, and the built artifact is no faster than `phel run`.
+OPcache caches parsed bytecode, so startup does not re-parse `vendor/phel-lang/`. Enable it. The tracing JIT buys about 10% on the render (2026-12, both sizes). The loops are array reads and small integer math, which the interpreter already runs close to its limit, and the built artifact is no faster than `phel run`.
 
 ```ini
 opcache.enable=1
@@ -301,7 +303,7 @@ Verify with `php -r 'var_dump(opcache_get_status()["jit"] ?? "no jit");'`. If yo
 
 The loop aims for ~120 fps at every terminal size (`perf/frame-seconds`, see [game-loop.md](game-loop.md#frame-timing)). Render cost grows slower than the cell count.
 
-Every terminal gets full detail. An older version measured the first frames and dropped huge terminals to half resolution. Full detail is now cheaper than that mode was (400x100: 15.6 ms against 25.0 ms), so the mode and its calibration are gone. On a slow machine or link, turn off Quad detail (25% to 30% less CPU), turn on Low detail (a quarter fewer bytes on top), or cap the size with `--max-cols`.
+Every terminal gets full detail. An older version measured the first frames and dropped huge terminals to half resolution. Full detail is now cheaper than that mode was (400x100: 8.8 ms against 12.2 ms), so the mode and its calibration are gone. On a slow machine or link, turn off Quad detail (a quarter to a third less CPU), turn on Low detail ([settings.md](settings.md#fields)), or cap the size with `--max-cols`.
 
 ### Resize sampling (issues #280, #459)
 
@@ -309,13 +311,13 @@ Every terminal gets full detail. An older version measured the first frames and 
 
 ### View tilt and the backdrop
 
-Looking up or down and head bob move the horizon, which rebuilds the backdrop: 0.18 ms at 120x30 and 0.40 ms at 240x60 on each frame it moves.
+Looking up or down and head bob move the horizon, which rebuilds the backdrop: 0.08 ms at 120x30 and 0.22 ms at 240x60 on each frame it moves.
 
 ### Memory
 
 The renderer keeps single-slot memos (backdrop, wall surfaces, minimap plan) and per-width ray tables. A cache whose keys keep changing can grow every frame until a long session reaches the memory limit.
 
-Peak memory over a few hundred moving frames (2026-12-21): 66 MB at 120x30 and 240x60, 72 MB at 400x100 or with Truecolor. A default 128M `memory_limit` has room. `tests/io/render-memory-test.phel` runs 400 moving frames after a 30-frame warmup with a 256 KB budget, which catches a leak of ~640 bytes per frame.
+Peak memory over a few hundred moving frames (2026-12-22): 68 MB at 120x30 and 240x60, 74 MB at 400x100, about 4 MB more with Truecolor. A default 128M `memory_limit` has room. `tests/io/render-memory-test.phel` runs 400 moving frames after a 30-frame warmup with a 256 KB budget, which catches a leak of ~640 bytes per frame.
 
 ## Tried and rejected (do not retry)
 
@@ -323,7 +325,7 @@ Each entry includes its deciding measurement. Revisit it only if the stated cond
 
 - **`^vector` tags on the enemy loops (Phel 0.53).** On a `^vector` local, `(count v)` compiles to `->count()` and `(nth v i)` to `->get()`, skipping the generic dispatch. Tagging `target-index`, `closest-attacker`, `rear-attacker?`, `beam-impact`, `splash`, `pierce` and the spread pair: `step-120` +1.4%, `step-fire-120` +0.2%, mixed signs over 5 pairs. A level holds a dozen or so enemies, so the loop overhead is not a cost, and the tag adds a `TypeError` if a non-vector ever arrives. Revisit if enemy counts grow by an order of magnitude.
 
-- **Caching encoded 2x2 blocks by their four pixels.** On a still frame it took the encoder from 1.7 to 0.9 ms. With the camera moving most blocks are new, and 240x60 took 34 ms a frame, against 8 ms for deciding each block from its four brightness values.
+- **Caching encoded 2x2 blocks by their four pixels.** On a still frame it nearly halved the encoder. With the camera moving most blocks are new, and a 240x60 frame took four times as long as when each block is decided from its four brightness values.
 - **Sprite occlusion z-buffer (#4).** 15 clustered enemies add ~0.8 ms at 80x24 and ~0.3 ms at 180x40 (2026-05). `:dists`, `:edists` and back-to-front sorting already do most of a z-buffer's work.
 - **Differential rendering (#3).** A per-row diff saves 100% paused and 61% standing still, but costs +2% bytes while moving or turning, and needs invalidation for resize, reset, alt-screen re-entry, pause, minimap toggle and effects.
 - **`:inline` metadata on a one-line helper.** 5.6 vs 6.1 us per 5 calls, 8%. Not worth the macro-hygiene surface.
@@ -353,7 +355,7 @@ Rendering improvements, oldest first.
 | 2026-09 | step write-skipping on phel 0.51 (#524) | `step-120` -29%, `step-fire-120` -32% |
 | 2026-09 | column-major wall band in `emit-scene-px1` (#526) | 120x30 -6%, 180x45 -12.5% |
 | 2026-09 | firing frame writes and grid reads (#527) | firing step -7.2% |
-| 2026-12 | the scene is painted as pixels and encoded once, with twice the horizontal detail | 120x30 9.7 -> 3.6 ms, 240x60 27.6 -> 8.0 ms, 43% to 49% fewer bytes |
+| 2026-12 | the scene is painted as pixels and encoded once, with twice the horizontal detail | 120x30 4.6 -> 1.8 ms, 240x60 13.5 -> 4.0 ms, 41% to 48% fewer bytes |
 
 Notes on the entries that still shape the code:
 

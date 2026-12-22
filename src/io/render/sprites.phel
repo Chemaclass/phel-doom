@@ -8,7 +8,6 @@
   (:require phel-doom.core.combat :refer [corpse-ttl-seconds fx-ttl-seconds])
   (:require phel-doom.core.enemy :refer [sprite-scale-for])
   (:require phel-doom.core.engine :refer [max-depth])
-  (:require phel-doom.io.render.buffer :refer [buf-mk buf-set])
   (:require phel-doom.io.render.enemy-sprite :refer [sprite-for-type sprite-for-type-lod sprite-type-map])
   (:require phel-doom.io.render.enemy-sprites-data :refer [blood-sprites death-sprites pickup-sprites projectile-sprites])
   (:require phel-doom.io.render.frame-math :refer [depth-key screen-point])
@@ -40,7 +39,8 @@
         sw                     (:w sprite)
         sh                     (:h sprite)
         texels                 (:px sprite)
-        wide                   (php// (php/* per-cell (php/* tall sw)) sh)
+        ;; A shrunk copy keeps the proportions of its original.
+        wide                   (php/* per-cell (php/* tall (or (:aspect sprite) (php// sw sh))))
         left                   (php/- (php/* cx per-cell) (php/* 0.5 wide))
         x1                     (php/min w (php/\intval (php/\ceil (php/- (php/+ left wide) 0.5))))
         y0                     (php/max 0 (php/\intval (php/\ceil (php/- top 0.5))))
@@ -90,7 +90,8 @@
     (let [depth  (:dist proj)
           tall   (php/* (:scale proj) (wall-rows depth))
           sprite (sprite-for-type-lod (:type proj) (php/max 1 (php/intval tall))
-                                      (when (= :attacking (:state proj)) :attack))]
+                                      (when (= :attacking (:state proj)) :attack)
+                                      (php/=== 2 (:per-cell view)))]
       (when sprite
         (add-board! boards depth
                     (php/array sprite (:x proj) (php/- (floor-line view depth) tall) tall depth (:damage-ratio proj))))))
@@ -238,27 +239,3 @@
               (php/aset out c depth))
             (recur (php/+ c 1))))))
     out))
-
-(defn build-blood-cols
-  "Directional blood mask: per-column intensity in [0, 1]. Non-zero
-   only when iframes active AND the hit came from `:left` or `:right`.
-   Fades from 1.0 at the screen edge that took the hit toward 0 at the
-   centre. `attacker-side` also yields `:front` / `:back`, which have no
-   screen edge to drip down (the hit vignette shows those bearings), so
-   they mask to 0. Exported so tests can pin the falloff behaviour."
-  [vw bloody? hurt-side]
-  (let [m  (buf-mk)
-        w  (php/max 1 (php/min 20 (php/intdiv vw 3)))
-        sd (and bloody? hurt-side)]
-    (loop [c 0]
-      (when (php/< c vw)
-        (buf-set m c
-                 (cond
-                   (not sd)            0.0
-                   (php/=== sd :left)  (php/max 0.0 (php/- 1.0 (php// (php/* 1.0 c) w)))
-                   (php/=== sd :right) (php/max 0.0
-                                                (php/- 1.0
-                                                       (php// (php/* 1.0 (php/- (php/- vw 1) c)) w)))
-                   :else               0.0))
-        (recur (php/+ c 1))))
-    m))

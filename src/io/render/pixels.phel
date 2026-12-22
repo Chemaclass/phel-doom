@@ -3,54 +3,45 @@
 (ns phel-doom.io.render.pixels
   (:require phel-doom.io.render.palette :refer [code-r code-g code-b nearest-256]))
 
+(defn shrink
+  "Average every `across` x `down` block of a sprite into one texel, mixed in
+   RGB and put back on the nearest xterm-256 code. A block with fewer than
+   `min-opaque` opaque texels turns transparent. Load time only."
+  [sprite ^int across ^int down ^int min-opaque]
+  (let [sw    (:w sprite)
+        sh    (:h sprite)
+        px    (:px sprite)
+        w     (php/intdiv (php/+ sw (php/- across 1)) across)
+        h     (php/intdiv (php/+ sh (php/- down 1)) down)
+        block (php/* across down)
+        out   (php/array)]
+    (dotimes [y h]
+      (dotimes [x w]
+        (loop [k 0 n 0 r 0 g 0 b 0]
+          (if (php/< k block)
+            ;; A block over the edge repeats the last column or row.
+            (let [sx   (php/min (php/- sw 1) (php/+ (php/* x across) (php/% k across)))
+                  sy   (php/min (php/- sh 1) (php/+ (php/* y down) (php/intdiv k across)))
+                  code (php/aget px (php/+ (php/* sy sw) sx))]
+              (if (php/=== code -1)
+                (recur (php/+ k 1) n r g b)
+                (recur (php/+ k 1)
+                       (php/+ n 1)
+                       (php/+ r (php/aget code-r code))
+                       (php/+ g (php/aget code-g code))
+                       (php/+ b (php/aget code-b code)))))
+            (php/apush out
+                       (if (php/< n min-opaque)
+                         -1
+                         (nearest-256 (php/intdiv r n) (php/intdiv g n) (php/intdiv b n))))))))
+    {:w w :h h :px out}))
+
 (defn half-mip
-  "Box-filter a `{:w :h :px}` sprite down to half resolution. Each
-   output texel averages its 2×2 source block in RGB space and
-   requantizes to the nearest xterm-256 code; a block with fewer than
-   `min-opaque` opaque sources (default 2) stays transparent (-1).
-   Use `min-opaque` 1 for the m2 level to preserve thin features
-   (limbs, head) that a double box-filter would otherwise discard.
-   Load time only."
-  ([spr] (half-mip spr 2))
-  ([sprite ^int min-opaque]
-   (let [sw  (:w sprite)
-         sh  (:h sprite)
-         px  (:px sprite)
-         w2  (php/intdiv (php/+ sw 1) 2)
-         h2  (php/intdiv (php/+ sh 1) 2)
-         out (php/array)]
-     (loop [y 0]
-       (when (php/< y h2)
-         (loop [x 0]
-           (when (php/< x w2)
-             (let [x0 (php/* 2 x)
-                   y0 (php/* 2 y)
-                   x1 (php/min (php/- sw 1) (php/+ x0 1))
-                   y1 (php/min (php/- sh 1) (php/+ y0 1))
-                   a  (php/aget px (php/+ (php/* y0 sw) x0))
-                   b  (php/aget px (php/+ (php/* y0 sw) x1))
-                   c  (php/aget px (php/+ (php/* y1 sw) x0))
-                   d  (php/aget px (php/+ (php/* y1 sw) x1))
-                   n  (php/+ (if (php/=== a -1) 0 1)
-                             (if (php/=== b -1) 0 1)
-                             (if (php/=== c -1) 0 1)
-                             (if (php/=== d -1) 0 1))]
-               (php/aset out (php/+ (php/* y w2) x)
-                         (if (php/< n min-opaque)
-                           -1
-                           (nearest-256
-                            (php/intdiv (php/+ (php/aget code-r a) (php/aget code-r b)
-                                               (php/aget code-r c) (php/aget code-r d))
-                                        n)
-                            (php/intdiv (php/+ (php/aget code-g a) (php/aget code-g b)
-                                               (php/aget code-g c) (php/aget code-g d))
-                                        n)
-                            (php/intdiv (php/+ (php/aget code-b a) (php/aget code-b b)
-                                               (php/aget code-b c) (php/aget code-b d))
-                                        n)))))
-             (recur (php/+ x 1))))
-         (recur (php/+ y 1))))
-     {:w w2 :h h2 :px out})))
+  "A sprite at half its width and height. By default a block needs two opaque
+   texels to stay; `min-opaque` 1 keeps thin features that a second halving
+   would lose."
+  ([sprite] (shrink sprite 2 2 2))
+  ([sprite ^int min-opaque] (shrink sprite 2 2 min-opaque)))
 
 (defn contrast-stretch
   "Spread a sprite's brightness over the whole range: the darkest opaque texel

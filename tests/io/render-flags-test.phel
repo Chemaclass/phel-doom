@@ -1,7 +1,7 @@
 (ns phel-doom-tests.io.render-flags-test
   (:require phel.test :refer [deftest is])
   (:require phel-doom-tests.io.render-fixtures :refer [world stats])
-  (:require phel-doom.io.render.main :refer [frame->string]))
+  (:require phel-doom.io.render.main :refer [frame->string frame-options]))
 
 ;; ---------------------------------------------------------------------
 ;; Golden hashes for the NON-default render paths.
@@ -63,15 +63,15 @@
                 (is (not= (php/aget steel 25) (php/aget moss 25)))))))
 
 (deftest test-flat-floor-path-pinned
-  (is (= "71fd71ab7c0807c9e1b32f01ee44707d"
+  (is (= "f198bf4c3d680846258c6a1ffddb34f8"
          (frame-hash ["PHEL_DOOM_FLAT_FLOOR"] {} 120 30))))
 
 (deftest test-no-subpixel-path-pinned
-  (is (= "5e4988d3732852bf0e826606fde0fc5c"
+  (is (= "3ad756b40f74a48baa1a7a4b54a071e4"
          (frame-hash ["PHEL_DOOM_NO_SUBPIXEL"] {} 120 30))))
 
 (deftest test-flat-walltex-path-pinned
-  (is (= "a1737f8f41bd4064941c8dd2dca2bd44"
+  (is (= "5da3f79a826585e32d1276fabf554323"
          (frame-hash ["PHEL_DOOM_FLAT_WALLTEX"] {} 120 30))))
 
 (deftest test-all-flat-plus-no-subpixel-pinned
@@ -82,11 +82,11 @@
                      {} 120 30))))
 
 (deftest test-quad-setting-path-pinned
-  (is (= "6c6ac692b09020d835be8f4ea5620c04"
+  (is (= "60c952265047b02a26b9fdb276daee8a"
          (frame-hash [] {:quad true} 120 30))))
 
 (deftest test-truecolor-setting-path-pinned
-  (is (= "2578419ce5675fd8fc9ec157c5dd30fb"
+  (is (= "01c1a28f877460c2247cbb5af319a6ab"
          (frame-hash [] {:truecolor true} 120 30))))
 
 (deftest test-flags-actually-change-the-output
@@ -103,7 +103,7 @@
   ;; with-env must not leak: after a flagged render, a default render must
   ;; still produce the default hash.
   (frame-hash ["PHEL_DOOM_FLAT_WALLS"] {} 120 30)
-  (is (= "e16eaddb8fddc838c8465bd0ce816001"
+  (is (= "d10dcfb108a7016b372b4621950be34d"
          (php/md5 (frame->string world stats 120 30)))))
 
 ;; ---------------------------------------------------------------------
@@ -111,20 +111,45 @@
 ;; frame must differ, the same way every time.
 ;; ---------------------------------------------------------------------
 
-(deftest test-texture-filter-off-is-the-plain-frame
-  (is (= (frame-hash [] {} 120 30)
-         (frame-hash [] {:texmip? false} 120 30))))
-
 (deftest test-texture-filter-on-changes-the-frame
   (is (not (= (frame-hash [] {} 120 30)
               (frame-hash [] {:texmip? true} 120 30)))))
-
-(deftest test-texture-filter-is-deterministic
-  (is (= (frame-hash [] {:texmip? true} 120 30)
-         (frame-hash [] {:texmip? true} 120 30))))
 
 (deftest test-texture-filter-composes-with-the-other-paths
   (foreach [override [{:quad true} {:truecolor true}]]
     (is (not (= (frame-hash [] override 120 30)
                 (frame-hash [] (merge override {:texmip? true}) 120 30)))
         (str "filter changes the frame under " (php/json_encode (keys override))))))
+
+;; ---------------------------------------------------------------------
+;; Settings against their overrides: off beats on, and Low detail and
+;; Sub-pixel off both rule out 2x2 cells.
+;; ---------------------------------------------------------------------
+
+(deftest test-overrides-settle-the-video-settings
+  (foreach [[vars settings option expected]
+            [[[] {} :per-cell 1]
+             [[] {:quad true} :per-cell 2]
+             [["PHEL_DOOM_QUAD"] {} :per-cell 2]
+             [["PHEL_DOOM_NO_QUAD"] {:quad true} :per-cell 1]
+             [["PHEL_DOOM_QUAD" "PHEL_DOOM_NO_QUAD"] {} :per-cell 1]
+             [[] {:quad true :fast-walls true} :per-cell 1]
+             [["PHEL_DOOM_FLAT_WALLTEX"] {:quad true} :per-cell 1]
+             [["PHEL_DOOM_FLAT_WALLTEX"] {} :coarse? true]
+             [["PHEL_DOOM_NO_SUBPIXEL"] {:quad true} :per-cell 1]
+             [["PHEL_DOOM_NO_SUBPIXEL"] {} :snap? true]
+             [[] {:subpixel false} :snap? true]
+             [[] {} :snap? false]
+             [[] {:texmip? true} :filter? true]
+             [["PHEL_DOOM_TEXMIP"] {} :filter? true]
+             [["PHEL_DOOM_NO_TEXMIP"] {:texmip? true} :filter? false]
+             [[] {:truecolor true} :truecolor? true]
+             [["PHEL_DOOM_TRUECOLOR"] {} :truecolor? true]
+             [["PHEL_DOOM_NO_TRUECOLOR"] {:truecolor true} :truecolor? false]
+             [[] {:truecolor true :linux-console? true} :truecolor? false]
+             [["PHEL_DOOM_FLAT_WALLS"] {} :textured? false]
+             [["PHEL_DOOM_FLAT_WALLS"] {} :floor-textured? false]
+             [["PHEL_DOOM_FLAT_FLOOR"] {} :textured? true]
+             [["PHEL_DOOM_FLAT_FLOOR"] {} :floor-textured? false]]]
+    (is (= expected (get (with-env vars (fn [] (frame-options (merge stats settings)))) option))
+        (str vars " " settings " " option))))

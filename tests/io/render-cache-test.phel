@@ -9,6 +9,7 @@
   (:require phel-doom.io.savegame :refer [world->savestring savestring->world])
   (:require phel-doom-tests.io.ansi-screen :refer [decode-scene])
   (:require phel-doom-tests.io.render-fixtures :refer [world stats scene])
+  (:require phel-doom.io.render :refer [scene-rows])
   (:require phel-doom.io.render.palette :refer [boss-door-marker])
   (:require phel-doom.io.render.scene :refer [wall-rows])
   (:require phel-doom.io.render.texture :refer [mip-size])
@@ -32,10 +33,10 @@
   ;; Golden hash: the exact bytes for a fixed world + stats, so an unintended
   ;; change to any pixel fails loudly. Update the constants DELIBERATELY when
   ;; output is meant to change.
-  (is (= "e16eaddb8fddc838c8465bd0ce816001" (php/md5 (frame->string world stats 120 30))))
-  (is (= "e0b7f5121157bfa0a521e589d7a71ec7" (php/md5 (frame->string world stats 80 24))))
-  (is (= "00f77117ddef3d34a4228afd8ada0085" (php/md5 (frame->string world stats 160 44))))
-  (is (= "5c0ecc2fdf210e2d8d987391e1ab8f65" (php/md5 (frame->string world (assoc stats :quad true :texmip? true) 120 30)))))
+  (is (= "d10dcfb108a7016b372b4621950be34d" (php/md5 (frame->string world stats 120 30))))
+  (is (= "11f3d4874489f04ffefad194baa79428" (php/md5 (frame->string world stats 80 24))))
+  (is (= "3de7fcd7dc5e3402af4b675e80c6dc1c" (php/md5 (frame->string world stats 160 44))))
+  (is (= "1c412236ea252f0efdd502b8db30bb60" (php/md5 (frame->string world (assoc stats :quad true :texmip? true) 120 30)))))
 
 (defn- capture-render [render-stats]
   (php/ob_start)
@@ -241,14 +242,14 @@
 
 (def golden-geometry-cases
   ;; [level pitch quad? md5] - pitch +0.8 looks up, -0.8 down, 0.0 ahead.
-  [[1  0.8  false "287a288b47a027cb60cfbce1584c4256"]
-   [1  -0.8 false "5f30919d149d624f828ebc47bd7944b0"]
-   [3  0.0  false "24976e5fa1d3acd44b145ab6827f70da"]
-   [7  0.0  false "be4f04fe886c38062de5009fbec697c8"]
+  [[1  0.8  false "5223dc65f0290f21916dbd674312c192"]
+   [1  -0.8 false "d51d4efc60ea7e01a17d0c2f80c6edd5"]
+   [3  0.0  false "4735685e2d394b42c9fdb84f5baf26ac"]
+   [7  0.0  false "426e304a5565ba16ded211c27c7dbe13"]
    [10 0.0  false "c356da3f659403c6bac501c78b84b83e"]
-   [3  0.0  true  "eadbc8424a63d3db07255eb937e83ed1"]
+   [3  0.0  true  "0a058de95c4dd4e90a79db119f7f15e8"]
    [10 0.8  true  "75f23404d3530cf84450c133de334668"]
-   [3  -0.8 true  "6d9124751e9ec82205e4905d89a4849d"]])
+   [3  -0.8 true  "89eef4ec00cbb18648067bd7ceb15da4"]])
 
 (deftest test-frame-bytes-pinned-across-geometry
   (let [digests (map (fn [[level pitch quad? _]] (php/md5 (golden-frame level pitch quad?)))
@@ -259,57 +260,25 @@
     (is (= (count golden-geometry-cases) (count (set digests)))
         "every case renders a distinct frame")))
 
-;; The golden world above carries no keycards / weapon-pickups, so its
-;; hashes only exercise the empty-source path. These pin the non-empty
-;; path: the keycard / weapon-pickup paint passes are guarded by a
-;; `(seq source)` check (perf #348), and a wrong guard would silently
-;; stop painting them. Place each pickup just ahead in the checkpoint lane.
 (deftest test-keycard-paints-into-frame
-  (let [w-kc (assoc world :keycards [{:x 3.9 :y 13.5 :colour :blue}])]
-    (is (not= (frame->string world stats 120 30)
-              (frame->string w-kc stats 120 30))
-        "a visible keycard paints into the frame")
-    (is (= (frame->string w-kc stats 120 30)
-           (frame->string w-kc stats 120 30))
-        "keycard render stays deterministic")))
+  (is (not= (frame->string world stats 120 30)
+            (frame->string (assoc world :keycards [{:x 3.9 :y 13.5 :colour :blue}]) stats 120 30))))
 
 (deftest test-weapon-pickup-paints-into-frame
-  (let [w-wp (assoc world :weapon-pickups [{:x 3.9 :y 13.5 :weapon :shotgun}])]
-    (is (not= (frame->string world stats 120 30)
-              (frame->string w-wp stats 120 30))
-        "a visible weapon-pickup paints into the frame")
-    (is (= (frame->string w-wp stats 120 30)
-           (frame->string w-wp stats 120 30))
-        "weapon-pickup render stays deterministic")))
+  (is (not= (frame->string world stats 120 30)
+            (frame->string (assoc world :weapon-pickups [{:x 3.9 :y 13.5 :weapon :shotgun}]) stats 120 30))))
 
-(deftest test-low-detail-setting-flattens-and-is-deterministic
-  ;; The `Low detail` perf setting is threaded into stats as :fast-walls (key
-  ;; kept for save-file back-compat) and flips the wall + floor interior to a
-  ;; single flat sample. It must (a) actually change the rendered bytes vs the
-  ;; default subpixel render and (b) stay deterministic. The golden hashes
-  ;; above are stats WITHOUT :fast-walls (= off), pinning that the default
-  ;; render is unchanged - the setting is purely opt-in.
-  (let [fast (assoc stats :fast-walls true)]
-    (is (not= (frame->string world stats 160 44)
-              (frame->string world fast 160 44))
-        "low detail changes the rendered frame")
-    (is (= (frame->string world fast 160 44)
-           (frame->string world fast 160 44))
-        "fast-walls render stays deterministic")))
+(deftest test-low-detail-uses-one-colour-per-cell-inside-walls
+  ;; Low detail reaches the renderer as :fast-walls, its old name in saved files.
+  (let [splits (fn [settings]
+                 (let [row (get (decode-scene (frame->string (assoc world :hide-weapon? true) (merge stats settings) 120 30) 120 29) 14)]
+                   (count (filter (fn [[top _ bottom _]] (not= top bottom)) row))))]
+    (is (= 0 (splits {:fast-walls true})))
+    (is (< 40 (splits {})) "where full detail has two in most cells")))
 
-(deftest test-subpixel-setting-off-switches-render-and-is-deterministic
-  ;; The `Sub-pixel` compat setting (#332) is threaded into stats as :subpixel;
-  ;; OFF picks the one-colour-per-cell path (the macOS Terminal.app row-seam
-  ;; fix). It must (a) change the frame vs the default ▀ half-block render and
-  ;; (b) stay deterministic. Default-on: the golden hashes above carry no
-  ;; :subpixel key, so they pin the sub-pixel render unchanged.
-  (let [flat (assoc stats :subpixel false)]
-    (is (not= (frame->string world stats 160 44)
-              (frame->string world flat 160 44))
-        "subpixel off changes the rendered frame")
-    (is (= (frame->string world flat 160 44)
-           (frame->string world flat 160 44))
-        "subpixel-off render stays deterministic")))
+(deftest test-subpixel-off-changes-the-frame
+  (is (not= (frame->string world stats 160 44)
+            (frame->string world (assoc stats :subpixel false) 160 44))))
 
 ;; ---------------------------------------------------------------------
 ;; Camera pitch (look up/down, issue #231): a vertical horizon shear.
@@ -397,9 +366,14 @@
 (deftest test-tiny-terminals-still-render
   ;; `composer check-deprecations` runs this too, and fails on any PHP notice.
   (foreach [[cols rows] [[1 1] [2 2] [1 30] [40 2] [40 15]]]
-    (foreach [settings [{} {:quad true} {:subpixel false} {:debug? true} {:truecolor true}]]
-      (let [frame (frame->string (assoc world :show-map true) (merge stats settings) cols rows)]
-        (is (> (php/strlen frame) 0) (str cols "x" rows " " settings))))))
+    (foreach [settings [{} {:quad true} {:subpixel false} {:truecolor true} {:debug? true}]]
+      (let [shown  (merge stats settings)
+            vh     (php/max 0 (scene-rows rows shown))
+            footer (if (:debug? settings) 2 1)
+            frames (map (fn [mapped] (frame->string (assoc world :show-map mapped) shown cols rows)) [false true])
+            label  (str cols "x" rows " " settings)]
+        (is (= vh (count (decode-scene (first frames) cols vh))) label)
+        (is (every? (fn [frame] (= (+ vh footer) (php/count (php/explode "\n" frame)))) frames) label)))))
 
 (deftest test-sub-pixel-off-never-splits-a-cell
   ;; #332: some terminals draw half-blocks with gaps between rows. Sprites

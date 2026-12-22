@@ -1,6 +1,6 @@
 (ns phel-doom-tests.io.scene-test
   (:require phel.test :refer [deftest is])
-  (:require phel-doom.io.render.ink :refer [darken-base darken-lip ink lit-table])
+  (:require phel-doom.io.render.ink :refer [darken-base darken-lip darken-shoulder ink lit-table])
   (:require phel-doom.io.render.palette :refer [code-r code-g])
   (:require phel-doom.io.render.scene :refer [backdrop floor-line new-view paint-floor! paint-seams! paint-walls!
                                               wall-rows wall-surfaces wash-blood!]))
@@ -140,19 +140,26 @@
     (is (not= untouched (php/aget (backdrop view :base false false colours) 0)))))
 
 (deftest test-seams-darken-wall-edges-on-screen
+  (let [view   (new-view 1 20 1 0)
+        canvas (php/array_fill 0 40 250)]
+    (paint-seams! canvas (php/array 5) (php/array 35) view false)
+    (is (= (php/aget darken-lip 250) (php/aget canvas 5)))
+    (is (= (php/aget darken-base 250) (php/aget canvas 34)))
+    (is (= 250 (php/aget canvas 20)) "the middle of the wall is untouched")))
+
+(deftest test-seams-are-softer-on-a-distant-wall
   (let [view   (new-view 1 10 1 0)
         canvas (php/array_fill 0 20 250)]
-    (paint-seams! canvas (php/array 5) (php/array 15) view false)
-    (is (= (php/aget darken-lip 250) (php/aget canvas 5)))
-    (is (= (php/aget darken-base 250) (php/aget canvas 14)))
-    (is (= 250 (php/aget canvas 10)) "the middle of the wall is untouched")))
+    (paint-seams! canvas (php/array 6) (php/array 14) view false)
+    (is (= (php/aget darken-shoulder 250) (php/aget canvas 13)))
+    (is (= (php/aget darken-lip 250) (php/aget canvas 14)))))
 
 (deftest test-snapped-seams-are-a-whole-cell-thick
   (let [view   (new-view 1 10 1 0)
         canvas (php/array_fill 0 20 250)]
     (paint-seams! canvas (php/array 4) (php/array 14) view true)
     (is (every? (fn [row] (= (php/aget canvas (* 2 row)) (php/aget canvas (+ 1 (* 2 row))))) (range 10)))
-    (is (= (php/aget darken-base 250) (php/aget canvas 12)))
+    (is (= (php/aget darken-shoulder 250) (php/aget canvas 12)))
     (is (= (php/aget darken-lip 250) (php/aget canvas 4)))))
 
 (deftest test-seams-skip-edges-off-screen
@@ -161,12 +168,18 @@
     (paint-seams! canvas (php/array 0) (php/array 20) view false)
     (is (every? (fn [px] (= 250 px)) (vec canvas)))))
 
-(deftest test-blood-reddens-the-hurt-side-only
-  (let [view   (new-view 4 6 2 0)
-        canvas (php/array_fill 0 (* 8 12) 250)]
-    (wash-blood! canvas view (php/array 1.0 0.5 0.1 0.0) colours)
-    (is (every? (fn [x] (> (php/aget code-r (php/aget canvas x)) (php/aget code-g (php/aget canvas x)))) (range 4)))
-    (is (every? (fn [x] (= 250 (php/aget canvas x))) (range 4 8)))))
+(defn- red-pixels [canvas c]
+  ;; In terminal column `c` of a canvas 16 pixels wide, two per column.
+  (count (filter (fn [y] (not= 250 (php/aget canvas (+ (* y 16) (* 2 c))))) (range 32))))
+
+(deftest test-blood-reddens-the-hurt-side-and-thins-out
+  (let [canvas (php/array_fill 0 (* 16 32) 250)]
+    (wash-blood! canvas (new-view 8 16 2 0) (php/array 1.0 1.0 0.5 0.5 0.2 0.2 0.0 0.0) colours)
+    (let [red (mapv (fn [c] (red-pixels canvas c)) (range 8))]
+      (is (= [32 32] (subvec red 0 2)) "solid at the edge")
+      (is (> 64 (+ (get red 2) (get red 3)) (+ (get red 4) (get red 5)) 0) "thinner further in")
+      (is (= [0 0] (subvec red 6 8)) "and nothing beyond"))
+    (is (every? (fn [px] (or (= 250 px) (> (php/aget code-r px) (php/aget code-g px)))) (vec canvas)))))
 
 (deftest test-surfaces-tell-doors-and-switches-from-walls
   (let [{:keys [textures lighting]} (wall-surfaces :base false true false)

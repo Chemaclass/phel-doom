@@ -30,14 +30,14 @@
 #
 # Usage:
 #   tools/bench-flags.sh [passes] [filter]
-#   tools/bench-flags.sh            # 2 passes, frame-120x30
-#   tools/bench-flags.sh 3 frame-240
+#   tools/bench-flags.sh            # 2 passes, shipped-120x30
+#   tools/bench-flags.sh 3 shipped-240
 set -uo pipefail
 
 cd "$(cd "$(dirname "$0")/.." && pwd)" || exit 2
 
 passes="${1:-2}"
-filter="${2:-frame-120}"
+filter="${2:-shipped-120}"
 
 # name|VAR=1 ... : the baseline must come first, everything is relative to it.
 configs=(
@@ -46,7 +46,8 @@ configs=(
   "flat floor (no floor cast)|PHEL_DOOM_FLAT_FLOOR=1"
   "no sub-pixel (one colour per cell)|PHEL_DOOM_NO_SUBPIXEL=1"
   "fast walls (1 texel per interior cell)|PHEL_DOOM_FLAT_WALLTEX=1"
-  "texture filter on (mips)|PHEL_DOOM_TEXMIP=1"
+  "no 2x2 detail (one pixel per column)|PHEL_DOOM_NO_QUAD=1"
+  "no texture filter|PHEL_DOOM_NO_TEXMIP=1"
 )
 
 # Apply a config's assignments in a subshell, then run a command under them.

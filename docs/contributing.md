@@ -147,15 +147,14 @@ This broke the options page once: every change applied, then reverted next frame
 
 ### Avoid Phel vectors in hot loops
 
-Phel persistent vectors dispatch polymorphically on every `get`, which is far too slow per cell. Hot paths use php-arrays through compile-time macros in `src/io/render/buffer.phel`:
+Phel persistent vectors dispatch polymorphically on every `get`, which is far too slow per pixel. Hot loops read php-arrays with `php/aget`. The overlay painters append to one with the macros in `src/io/render/buffer.phel`:
 
 ```phel
-(defmacro buf-mk  []      `(php/array))
-(defmacro buf-set [b i v] `(php/aset ~b ~i ~v))
-(defmacro buf-get [b i]   `(php/aget ~b ~i))
+(defmacro buf-mk   []    `(php/array))
+(defmacro buf-push [b v] `(php/apush ~b ~v))
 ```
 
-Call sites read as Phel and compile to plain array ops. Macros are not first-class, and the pass-by-value rule still applies. Outside hot loops, use Phel-native data.
+Macros are not first-class, and the pass-by-value rule still applies. Outside hot loops, use Phel-native data.
 
 ### Hot loops use raw `php/*` ops; everything else uses Phel wrappers
 

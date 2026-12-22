@@ -1,7 +1,7 @@
 ;; Which baked Freedoom frame shows an enemy: by type, pose and distance.
 (ns phel-doom.io.render.enemy-sprite
   (:require phel-doom.io.render.enemy-sprites-data :refer [attack-sprites enemy-sprites])
-  (:require phel-doom.io.render.pixels :refer [contrast-stretch half-mip silhouette-darken]))
+  (:require phel-doom.io.render.pixels :refer [contrast-stretch half-mip shrink silhouette-darken]))
 
 ;; =====================================================================
 ;; § Sprite-id resolution
@@ -36,55 +36,62 @@
 ;; § Mip chain (box-filtered downscales)
 ;; =====================================================================
 
-(defn- build-mips
-  ;; m1 is half size. Averaging a second time costs readability, so m2
-  ;; (quarter size) keeps a block with any opaque source (horns, limbs, the
-  ;; head), stretches the brightness range back out and gets a dark outline.
-  [sprites]
-  (update-vals sprites
-               (fn [sprite]
-                 (let [m1 (half-mip sprite)]
-                   {:m1 m1
-                    :m2 (silhouette-darken (contrast-stretch (half-mip m1 1) 40) 0.40)}))))
+(defn- readable
+  ;; Averaging twice compresses the brightness range and blurs the outline, so
+  ;; the smallest copies get both back.
+  [sprite]
+  (silhouette-darken (contrast-stretch sprite 40) 0.40))
+
+(defn- build-copies
+  ;; :m1 and :m2 are half and quarter size. :tall1 and :tall2 have the same
+  ;; heights but twice the columns, for two pixels per terminal column. The
+  ;; smallest ones keep a block with any opaque texel (horns, limbs, the head).
+  ;; Rounding changes a copy's proportions, so each carries the original's.
+  [sprite]
+  (let [aspect (php// (:w sprite) (:h sprite))
+        m1     (half-mip sprite)]
+    (update-vals {:m1    m1
+                  :m2    (readable (half-mip m1 1))
+                  :tall1 (shrink sprite 1 2 1)
+                  :tall2 (readable (shrink m1 1 2 1))}
+                 (fn [copy] (assoc copy :aspect aspect)))))
 
 (def sprite-mips
-  "Sprite-id -> `{:m1 half-size :m2 quarter-size}`. `sprite-for-type-lod` picks
-   the level whose size best matches the billboard on screen."
-  (build-mips enemy-sprites))
+  "Sprite-id -> smaller copies of the resting pose (see `sprite-for-type-lod`),
+   each built on first use. `prepare-sprites!` picks a better moment."
+  (update-vals enemy-sprites (fn [sprite] (delay (build-copies sprite)))))
 
 (def attack-mips
-  "`sprite-mips` for the attack poses (#463)."
-  (build-mips attack-sprites))
+  "Sprite-id -> smaller copies of the attack pose (#463), built like
+   `sprite-mips`."
+  (update-vals attack-sprites (fn [sprite] (delay (build-copies sprite)))))
+
+(defn prepare-sprites!
+  "Build the smaller copies of these enemy types now. One pose takes 4 to 9 ms,
+   too long for the frame in which it first comes into view."
+  [types]
+  (foreach [sid (set (keep (fn [type-kw] (get sprite-type-map type-kw)) types))]
+    (foreach [copies [(get sprite-mips sid) (get attack-mips sid)]]
+      (when copies (deref copies)))))
 
 (defn sprite-for-type-lod
-  "Like `sprite-for-type` but mip-aware: given the billboard's
-   on-screen sub-pixel row count (2 rows per cell), return the sprite
-   level whose native height best matches it. Thresholds are tighter
-   than a naive 2x/4x split so that native is only used near 1:1
-   ratio (less than 1.5x oversampling), cutting point-sample speckle
-   at mid distances:
-
-     quarter res (m2) : source >= 3x taller than the screen box
-     half res (m1)    : source >= 1.5x taller
-     native           : otherwise (oversampling ratio < 1.5)
-
-   Returns nil when the type has no baked sprite."
-  ([type-kw ^int sub-rows] (sprite-for-type-lod type-kw sub-rows nil))
-  ([type-kw ^int sub-rows pose]
-   (let [sid (get sprite-type-map type-kw)]
-     (when sid
-      ;; Attack pose (#463) when the monster is mid-windup and the type
-      ;; has one baked; otherwise the rest pose, which is what every
-      ;; frame used before and what the golden fixtures still render.
-       (let [attack? (and (= pose :attack) (get attack-sprites sid))
-             base    (if attack? (get attack-sprites sid) (get enemy-sprites sid))]
-         (when base
-           (let [sh   (:h base)
-                 mips (if attack? (get attack-mips sid) (get sprite-mips sid))
-                ;; sub-rows * 3/2 expressed as integer: sh >= 3*sub-rows/2
-                ;; i.e. sh*2 >= sub-rows*3 to avoid float
-                 sh2  (php/* sh 2)]
-             (cond
-               (php/>= sh (php/* 3 sub-rows))  (:m2 mips)
-               (php/>= sh2 (php/* 3 sub-rows)) (:m1 mips)
-               :else                           base))))))))
+  "The sprite to draw for an enemy `rows` pixel rows tall: the baked one, or a
+   copy whose texels are about as big as the pixels, so that none is skipped.
+   `pose` `:attack` picks the attack frame where one is baked. `wide?` is true
+   with two pixels per terminal column and keeps twice the columns. nil when
+   the type has no sprite."
+  ([type-kw ^int rows] (sprite-for-type-lod type-kw rows nil false))
+  ([type-kw ^int rows pose] (sprite-for-type-lod type-kw rows pose false))
+  ([type-kw ^int rows pose wide?]
+   (let [sid     (get sprite-type-map type-kw)
+         attack? (and (= pose :attack) (contains? attack-sprites sid))
+         base    (get (if attack? attack-sprites enemy-sprites) sid)
+         copy    (fn [level] (get @(get (if attack? attack-mips sprite-mips) sid) level))]
+     (when base
+       (let [sh (:h base)]
+         (cond
+           ;; Past 6 texels a row even a quarter of the columns is enough.
+           (php/>= sh (php/* 6 rows))           (copy :m2)
+           (php/>= sh (php/* 3 rows))           (copy (if wide? :tall2 :m2))
+           (php/>= (php/* 2 sh) (php/* 3 rows)) (copy (if wide? :tall1 :m1))
+           :else                                base))))))

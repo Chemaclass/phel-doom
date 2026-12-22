@@ -7,7 +7,7 @@
 1. **`run-play`**: reads CLI options and settings, arms signal handlers, enters raw mode, runs the start menu and the run. Teardown runs in a `finally` (see [input.md](input.md#teardown-and-signals)). Settings and scores write failures are reported after teardown, on the cooked terminal.
 2. **`show-start-menu!`**: polls until the player starts (`Enter` / `Space`), continues a valid quick-save (`C`), opens settings (`s`) or quits (`q`, Ctrl-C). Draws on entry and on resize. `--demo` replay skips it.
 3. **`run-levels`**: the level chain. Carries lives, kills, time, run stats, backpack, owned weapons, the active weapon with per-weapon ammo, the minimap and sound toggles, and live settings. Stamina does not carry: each level starts with a full pool.
-4. **`game-loop`**: one level. Returns a result kind (below).
+4. **`game-loop`**: one level. `prepare!` first builds what its frames will need (monster copies, the Truecolor table), and again after a quick-load. Returns a result kind (below).
 
 Local maps and packs skip the menu. `run-play` checks the whole pack before terminal setup. `run-standalone` builds one room at a time in manifest order. A retry uses the current room and seed. Walking through the last exit opens the pack result screen.
 
@@ -69,7 +69,7 @@ Physics details (collision in `physics/try-move`, the `:bob-phase` walk cycle) a
 ## Frame timing
 
 - **120 fps target.** A frame is due every `perf/frame-seconds`, at every size. It is a ceiling: a slow frame just takes longer, and the loop still yields for `min-yield-us` (1 ms).
-- **Even spacing.** The loop sleeps until a deadline, not for a duration, and `perf/next-deadline` keeps deadlines a fixed step apart. Whatever the tick, the input read or a late wake-up costs comes out of the next wait. A loop that has fallen behind starts a new schedule instead of rushing frames to catch up.
+- **Even steps.** The loop sleeps until a deadline, not for a duration, and `perf/next-deadline` keeps deadlines a fixed step apart, so input is read and the world stepped at even times. Whatever the tick or a late wake-up costs comes out of the next wait. The clock is `hrtime`, which never moves back: with the wall clock, a time sync could freeze the loop. A loop that has fallen behind starts a new schedule instead of rushing frames to catch up.
 - **Clamped `dt`.** `clamp-frame-ms` caps a frame at `max-frame-ms` (100 ms, a ~10 fps floor) before it becomes `dt` (#278). One stall cannot tunnel the player through a 1-thick wall in the unswept physics step or drain every timer at once. Real frames sit well under the cap.
 - **`ms-since`** keeps fractions of a millisecond. Whole milliseconds dropped about half of one per frame. The game clock ran 3% slow at 60 fps and 5% slow at full speed, and equal steps covered unequal time. It rounds to the microsecond so a recorded demo replays the exact `dt`.
 - **One `dt` per frame** for physics, AI and decay, so a frame's simulation stays consistent.

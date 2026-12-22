@@ -2,7 +2,7 @@
 
 [![phel-doom gameplay (YouTube)](https://img.youtube.com/vi/Gvz95m4wAkQ/maxresdefault.jpg)](https://www.youtube.com/watch?v=Gvz95m4wAkQ)
 
-A DOOM-lite raycaster for the terminal, written in pure [Phel](https://phel-lang.org/), a Lisp that compiles to PHP. It has 256-color ANSI graphics, 10 levels, first-person combat, and a frame time of about 4 ms. See the [feature list](docs/features.md).
+A DOOM-lite raycaster for the terminal, written in pure [Phel](https://phel-lang.org/), a Lisp that compiles to PHP. It has 256-color ANSI graphics, 10 levels, first-person combat, and a frame time of about 2 ms. See the [feature list](docs/features.md).
 
 ## Play
 

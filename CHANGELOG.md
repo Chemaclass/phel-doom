@@ -53,7 +53,8 @@ User-facing changes (`feat:`, `fix:`, `perf:`) belong under `## [Unreleased]` un
 
 - The game runs on Phel 1.0 and needs PHP 8.6.
 - The 3D view has twice the horizontal detail, with smoother wall edges and sharper monsters. Distant walls and floor no longer flicker as you move. **Quad detail** and **Texture filter** are now on by default, and an existing settings file switches to them once.
-- Frames take about a third of the time to render and send almost half the data. Large terminals always get full detail.
+- Frames take less than half the time to render and send about 40% less data. Large terminals always get full detail.
+- Distant walls have softer outlines. The red flash on the side you were hit fades out towards the centre.
 - **Truecolor** covers walls, doors and monsters too, not only the floor.
 - The Docker image uses PHP 8.6 with `mbstring` for opening banners.
 

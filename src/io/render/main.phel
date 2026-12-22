@@ -5,11 +5,14 @@
 ;; (paint, hud). Full-screen menus live in io/render/screens.phel.
 (ns phel-doom.io.render.main
   (:require phel-doom.core.combat :refer [fire-anim-seconds fire-extralight])
+  (:require phel-doom.core.enemy :refer [types-ahead])
   (:require phel-doom.core.engine :refer [cast-frame])
   (:require phel-doom.core.map :refer [cell-secret])
   (:require phel-doom.core.projection :refer [bob-rows pitch-rows])
   (:require phel-doom.core.state :refer [boss-unlocked?])
+  (:require phel-doom.io.render.buffer :refer [buf-push])
   (:require phel-doom.io.render.encode :refer [encode-canvas!])
+  (:require phel-doom.io.render.enemy-sprite :refer [prepare-sprites!])
   (:require phel-doom.io.render.frame-math :refer [collect-enemy-projs layout])
   (:require phel-doom.io.render.glyph-art :refer [emit-layer! paint-text-art!])
   (:require phel-doom.io.render.hud :refer [help-menu-string hud-debug-line hud-line-str minimap-door-pulse
@@ -23,9 +26,9 @@
                                               paint-intro-splash paint-invuln-badge paint-kill-streak
                                               paint-locked-bump paint-low-ammo paint-message paint-rear-warning
                                               paint-reload-ready paint-reload-reminder paint-save-flash])
-  (:require phel-doom.io.render.scene :refer [backdrop new-view paint-floor! paint-seams! paint-walls!
+  (:require phel-doom.io.render.scene :refer [backdrop build-blood-cols new-view paint-floor! paint-seams! paint-walls!
                                               wall-surfaces wash-blood!])
-  (:require phel-doom.io.render.sprites :refer [build-blood-cols nearest-enemies paint-billboards! sprites-enabled?])
+  (:require phel-doom.io.render.sprites :refer [nearest-enemies paint-billboards! sprites-enabled?])
   (:require phel-doom.io.render.viewmodel :refer [paint-text-gun paint-weapon! weapon-sprite]))
 
 ;; =====================================================================
@@ -84,7 +87,8 @@
      :per-cell        (if quad? 2 1)
      :coarse?         coarse?
      :snap?           (not subpixel?)
-     :filter?         (or (env-on? "PHEL_DOOM_TEXMIP") (boolean (:texmip? stats)))
+     :filter?         (and (not (env-on? "PHEL_DOOM_NO_TEXMIP"))
+                           (or (env-on? "PHEL_DOOM_TEXMIP") (boolean (:texmip? stats))))
      :truecolor?      (and (not console?)
                            (not (env-on? "PHEL_DOOM_NO_TRUECOLOR"))
                            (or (env-on? "PHEL_DOOM_TRUECOLOR") (boolean (:truecolor stats))))
@@ -120,7 +124,7 @@
   (let [out (php/array)]
     (loop [i 0]
       (when (php/< i (php/count a))
-        (php/apush out (php/aget a i))
+        (buf-push out (php/aget a i))
         (recur (php/+ i 2))))
     out))
 
@@ -175,7 +179,7 @@
         (paint-billboards! canvas view walls projs world (:fx stats) colours)
         (paint-text-art! layer view dists nearest projs world stats))
       (when (php/> (or (:iframes stats) 0.0) 0.0)
-        (wash-blood! canvas view (build-blood-cols vw true (:hurt-side stats)) colours))
+        (wash-blood! canvas view (build-blood-cols vw (:hurt-side stats)) colours))
       (when weapon
         (paint-weapon! canvas view weapon stats colours))
       (encode-canvas! parts canvas vw vh per-cell colours (:left panel) (:top panel) (:bottom panel))
@@ -197,20 +201,20 @@
   (let [content (php/array_slice mrows 0 visible)
         panel   (minimap-frame content map-mw "MAP")]
     (dotimes [j (php/count panel)]
-      (php/apush parts (php/. "\e[" (php/+ (php/- map-row 1) j) ";" (php/- map-col 1) "H" (php/aget panel j)))))
+      (buf-push parts (php/. "\e[" (php/+ (php/- map-row 1) j) ";" (php/- map-col 1) "H" (php/aget panel j)))))
   parts)
 
 (defn- paint-menus
   ;; Pausing shows the menu or its settings page; the help panel can sit on top.
   [parts stats vw vh]
   (when (and (:paused stats) (not (:help? stats)))
-    (php/apush parts
-               (if (= :settings (:pause-screen stats))
-                 (settings-menu-string vw vh (:settings stats) (:settings-cursor stats)
-                                       "↑↓ws move  ←→ad change  enter/space back")
-                 (pause-menu-string vw vh (:pause-cursor stats) (:pause-confirm stats)))))
+    (buf-push parts
+              (if (= :settings (:pause-screen stats))
+                (settings-menu-string vw vh (:settings stats) (:settings-cursor stats)
+                                      "↑↓ws move  ←→ad change  enter/space back")
+                (pause-menu-string vw vh (:pause-cursor stats) (:pause-confirm stats)))))
   (when (:help? stats)
-    (php/apush parts (help-menu-string vw vh stats)))
+    (buf-push parts (help-menu-string vw vh stats)))
   parts)
 
 (defn- paint-text-weapon [parts world stats scene vw vh]
@@ -266,6 +270,15 @@
         (paint-intro-splash stats vw vh)
         (paint-menus stats vw vh))))
 
+(defn prepare!
+  "Build what this level needs before its first frame, so that no frame has to
+   stop for it: the smaller copies of its monsters and, with Truecolor on, the
+   colour table."
+  [world stats]
+  (ink (:truecolor? (frame-options stats)))
+  (when (sprites-enabled?)
+    (prepare-sprites! (types-ahead world))))
+
 (defn frame->string
   "Render the world sized to cols x rows. Walls project at a constant
    scale (proj-dist from engine) with a 2:1 character-aspect correction,
@@ -287,9 +300,9 @@
         scene                                           (paint-scene world stats projs (frame-options stats) vw vh panel)
         parts                                           (php/array (:ansi scene))]
     (when (:debug? stats)
-      (php/apush parts (hud-debug-line world stats))
-      (php/apush parts "\n"))
-    (php/apush parts hud-line-str)
+      (buf-push parts (hud-debug-line world stats))
+      (buf-push parts "\n"))
+    (buf-push parts hud-line-str)
     ;; After the footer, which prints wherever the scene left the cursor.
     (when (php/> (php/count (:layer scene)) 0)
       (emit-layer! parts (:layer scene) vw))
@@ -307,16 +320,16 @@
   (print "\e[2J\e[H"))
 
 (defn- pain-flash-frame
-  ;; One dark-red frame on impact, a jolt before the red damage band. Red, not
+  ;; One dark-red frame on impact, a jolt before the red damage wash. Red, not
   ;; white (#465): a white strobe hid the attacker when it mattered most.
   [^int cols ^int rows]
   (let [line  (php/. "\e[48;5;124m" (php/str_repeat " " cols))
         parts (php/array "\e[H")]
     (loop [r 1]
       (when (php/<= r rows)
-        (php/apush parts (php/. "\e[" r ";1H" line))
+        (buf-push parts (php/. "\e[" r ";1H" line))
         (recur (php/+ r 1))))
-    (php/apush parts "\e[0m")
+    (buf-push parts "\e[0m")
     (php/implode "" parts)))
 
 (defn- update-perf-snapshot!

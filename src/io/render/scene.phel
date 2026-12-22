@@ -14,7 +14,7 @@
   (:require phel-doom.core.projection :refer [char-aspect nearest-depth wall-px])
   (:require phel-doom.io.render.ink :refer [blood-by-tone darken-base darken-lip darken-shoulder lit-table ramp-first])
   (:require phel-doom.io.render.palette :refer [theme-floor-code])
-  (:require phel-doom.io.render.texture :as texture :refer [mip-size]))
+  (:require phel-doom.io.render.texture :as texture :refer [mip-size texture-size]))
 
 (def wall-scale
   "Pixel rows a one-unit wall spans at distance 1."
@@ -154,6 +154,10 @@
     (dotimes [i 24] (php/aset cols i (php/array_fill 0 65 (php/+ ramp-first i))))
     cols))
 
+(defn- distance-light [^float depth]
+  ;; Brightness 0-23 of a surface at `depth`. The exponent lifts mid-range.
+  (php/* 23.0 (php/pow (php/- 1.0 (php/min 1.0 (php// depth max-depth))) 0.6)))
+
 (defn paint-walls!
   "Paint each canvas column's wall band. Records its first wall row in
    `wall-top` and its first floor row in `floor-top`.
@@ -177,11 +181,13 @@
         fades                                                                          (:fade colours)
         top-level                                                                      (php/- (:levels colours) 1)
         level-scale                                                                    (php// top-level 23.0)
-        far                                                                            max-depth
         scale                                                                          wall-scale
         nearest                                                                        nearest-depth
         greys                                                                          flat-greys
-        secret                                                                         cell-secret]
+        secret                                                                         cell-secret
+        by-distance                                                                    lit-by-distance
+        beacon                                                                         lit-as-beacon
+        native                                                                         texture-size]
     (loop [x 0]
       (when (php/< x w)
         (let [depth  (php/aget dists x)
@@ -198,19 +204,18 @@
                                               (php/* 2 (php/\intval (php/\round (php/* 0.5 bottom))))
                                               (php/\intval (php/\ceil (php/- bottom 0.5))))))
               ;; 0..23 brightness: lifted mid-range, vertical faces brighter.
-              lit    (php/+ (php/* 23.0 (php/pow (php/- 1.0 (php/min 1.0 (php// depth far))) 0.6))
-                            (if (php/=== side 0) 3.0 0.0))
+              lit    (php/+ (distance-light depth) (if (php/=== side 0) 3.0 0.0))
               bias   (php/- (if light-grid
                               (php/aget light-grid (php/+ (php/* (php/aget hys x) grid-w) (php/aget hxs x)))
                               0)
                             haze)
-              level  (if (php/=== kind 0)
+              level  (if (php/=== kind by-distance)
                        (php/max 0 (php/min top-level (php/\intval (php/* level-scale (php/max 0.0 (php/+ (php/min 23.0 lit) bias))))))
-                       (if (php/=== kind 1)
+                       (if (php/=== kind beacon)
                          (php/min top-level (php/\intval (php/* level-scale (php/+ 3.0 (php/max 8.0 (php/min 21.0 lit))))))
                          top-level))
-              plain? (if flat? (php/=== kind 0) false)
-              size   (if plain? 64 (if filter? (mip-size (php// 64.0 tall)) 64))
+              plain? (if flat? (php/=== kind by-distance) false)
+              size   (if plain? native (if filter? (mip-size (php// native tall)) native))
               u      (php/& (php/+ (php/\intval (php/* (php/aget wallxs x) size))
                                    ;; A secret wall runs half a tile out of step.
                                    (if (php/=== hit secret) (php/>> size 1) 0))
@@ -254,6 +259,7 @@
         top-level                         (php/- (:levels colours) 1)
         level-scale                       (php// top-level 23.0)
         mips                              texture/floor-mips
+        native                            texture-size
         far                               max-depth
         eye                               (php/* 0.5 wall-scale)
         cos-a                             (php/cos angle)
@@ -272,12 +278,12 @@
               ;; grazing angle, the ground reads as shadowed.
               level  (php/max 0 (php/min top-level
                                          (php/\intval (php/* level-scale
-                                                             (php/- (php/* 23.0 (php/pow (php/- 1.0 (php// depth far)) 0.6)) 4.0)))))
+                                                             (php/- (distance-light depth) 4.0)))))
               ;; Texels between neighbours: across the row, and down to the
               ;; next one, which grows with the square of the distance.
-              across (php/* 64.0 (php/* depth along))
-              down   (php/* 64.0 (php// (php/* depth depth) eye))
-              size   (if filter? (mip-size (php/sqrt (php/* across down))) 64)
+              across (php/* native (php/* depth along))
+              down   (php/* native (php// (php/* depth depth) eye))
+              size   (if filter? (mip-size (php/sqrt (php/* across down))) native)
               mask   (php/- size 1)
               texels (php/aget mips size)
               fade   (php/aget fades level)
@@ -304,20 +310,24 @@
 
 (defn paint-seams!
   "Trace where walls meet the floor and the sky with a dark line, softer a
-   row either side of the floor seam. Skips edges that are off screen. The
+   row either side of the floor seam, and softer on a distant wall, where it
+   would otherwise be half the picture. Skips edges that are off screen. The
    lines are a pixel thick, or a whole cell with `snap?`."
   [^:by-ref canvas wall-top floor-top view snap?]
   (let [{:keys [w h]} view
         thick         (if snap? 2 1)
         band          (php/* thick w)
-        base          darken-base
-        shoulder      darken-shoulder
-        lip           darken-lip]
+        strong        darken-base
+        medium        darken-shoulder
+        light         darken-lip]
     (loop [x 0]
       (when (php/< x w)
-        (let [y0   (php/aget wall-top x)
-              y1   (php/aget floor-top x)
-              tall (php/- y1 y0)]
+        (let [y0       (php/aget wall-top x)
+              y1       (php/aget floor-top x)
+              tall     (php/- y1 y0)
+              near?    (php/> tall 16)
+              base     (if near? strong medium)
+              shoulder (if near? medium light)]
           (when (php/> tall 2)
             (loop [k 0]
               (when (php/< k thick)
@@ -334,27 +344,50 @@
                 (when (php/> y0 0)
                   (let [i    (php/+ (php/* (php/+ y0 k) w) x)
                         edge (php/aget canvas i)]
-                    (php/aset canvas i (php/+ (php/- edge (php/& edge 255)) (php/aget lip (php/& edge 255))))))
+                    (php/aset canvas i (php/+ (php/- edge (php/& edge 255)) (php/aget light (php/& edge 255))))))
                 (recur (php/+ k 1))))))
         (recur (php/+ x 1))))))
 
-(def- wash-threshold 0.4)
+(defn build-blood-cols
+  "Strength of the damage wash per terminal column, 1.0 at the screen edge that
+   took the hit fading to 0.0 towards the centre. Hits from the front or back
+   have no edge to bleed from and give all zeros (the hit vignette shows those)."
+  [^int vw hurt-side]
+  (let [out    (php/array)
+        reach  (php/max 1 (php/min 20 (php/intdiv vw 3)))
+        left?  (= hurt-side :left)
+        right? (= hurt-side :right)]
+    (loop [c 0]
+      (when (php/< c vw)
+        (let [from-edge (if left? c (if right? (php/- (php/- vw 1) c) reach))]
+          (php/aset out c (php/max 0.0 (php/- 1.0 (php// (php/* 1.0 from-edge) reach)))))
+        (recur (php/+ c 1))))
+    out))
+
+(def- dither
+  ;; 4x4 order in which cells fill up as the wash gets stronger.
+  (php/array 0 8 2 10 12 4 14 6 3 11 1 9 15 7 13 5))
 
 (defn wash-blood!
-  "Turn the columns inside the damage band red, keeping their brightness, so
-   the hit reads without hiding what is there. `blood-cols` holds an intensity
-   per terminal column (see sprites/build-blood-cols)."
+  "Turn cells on the hurt side red, keeping their brightness, so the hit reads
+   without hiding what is there. `blood-cols` holds a strength per terminal
+   column (see `build-blood-cols`); weaker columns turn fewer cells, so the edge
+   of the wash dissolves."
   [^:by-ref canvas view blood-cols colours]
   (let [{:keys [w h per-cell]} view
         tone                   (:tone colours)
         lit                    (lit-table colours)
         reds                   blood-by-tone
-        threshold              wash-threshold]
+        order                  dither]
     (loop [x 0]
       (when (php/< x w)
-        (when (php/> (php/aget blood-cols (php/intdiv x per-cell)) threshold)
-          (loop [y 0 i x]
-            (when (php/< y h)
-              (php/aset canvas i (php/aget lit (php/aget reds (php/aget tone (php/aget canvas i)))))
-              (recur (php/+ y 1) (php/+ i w)))))
+        (let [c    (php/intdiv x per-cell)
+              ;; Solid over the outer third.
+              fill (php/* 24.0 (php/aget blood-cols c))]
+          (when (php/> fill 0.0)
+            (loop [y 0 i x]
+              (when (php/< y h)
+                (when (php/> fill (php/aget order (php/+ (php/* 4 (php/& (php/>> y 1) 3)) (php/& c 3))))
+                  (php/aset canvas i (php/aget lit (php/aget reds (php/aget tone (php/aget canvas i))))))
+                (recur (php/+ y 1) (php/+ i w))))))
         (recur (php/+ x 1))))))

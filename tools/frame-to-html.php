@@ -31,12 +31,21 @@ function xterm256(int $n): string {
     return sprintf('#%02x%02x%02x', $r, $g, $b);
 }
 
+// Dim text: halfway between its colour and the background.
+function dimmed(string $fg, string $bg): string {
+    [$r, $g, $b] = array_map(static fn(int $i): int => intdiv(hexdec(substr($fg, $i, 2)) + hexdec(substr($bg, $i, 2)), 2), [1, 3, 5]);
+    return sprintf('#%02x%02x%02x', $r, $g, $b);
+}
+
+const DEFAULT_FG = '#d8d8d8';
+const DEFAULT_BG = '#000000';
+
 $input = stream_get_contents(STDIN);
 
 // grid[r][c] = [glyph, fg, bg, bold]
-$grid = array_fill(0, $ROWS, array_fill(0, $COLS, [' ', null, null, false]));
+$grid = array_fill(0, $ROWS, array_fill(0, $COLS, [' ', DEFAULT_FG, DEFAULT_BG, false]));
 $row = 0; $col = 0;
-$fg = null; $bg = null; $bold = false;
+$fg = null; $bg = null; $bold = $dim = $reverse = false;
 
 $tokens = preg_split('/(\e\[[0-9;]*[mHJKABCD])/u', $input, -1, PREG_SPLIT_DELIM_CAPTURE);
 foreach ($tokens as $tok) {
@@ -46,9 +55,12 @@ foreach ($tokens as $tok) {
             $codes = $m[1] === '' ? [0] : array_map('intval', explode(';', $m[1]));
             for ($i = 0; $i < count($codes); $i++) {
                 $c = $codes[$i];
-                if ($c === 0) { $fg = $bg = null; $bold = false; }
+                if ($c === 0) { $fg = $bg = null; $bold = $dim = $reverse = false; }
                 elseif ($c === 1) { $bold = true; }
-                elseif ($c === 22) { $bold = false; }
+                elseif ($c === 2) { $dim = true; }
+                elseif ($c === 7) { $reverse = true; }
+                elseif ($c === 22) { $bold = $dim = false; }
+                elseif ($c === 27) { $reverse = false; }
                 elseif ($c === 39) { $fg = null; }
                 elseif ($c === 49) { $bg = null; }
                 elseif ($c === 38 && ($codes[$i+1] ?? 0) === 5) { $fg = xterm256($codes[$i+2]); $i += 2; }
@@ -57,6 +69,8 @@ foreach ($tokens as $tok) {
                 elseif ($c === 48 && ($codes[$i+1] ?? 0) === 2) { $bg = sprintf('#%02x%02x%02x', $codes[$i+2] ?? 0, $codes[$i+3] ?? 0, $codes[$i+4] ?? 0); $i += 4; }
                 elseif ($c >= 30 && $c <= 37) { $fg = xterm256($c - 30); }
                 elseif ($c >= 90 && $c <= 97) { $fg = xterm256($c - 90 + 8); }
+                elseif ($c >= 40 && $c <= 47) { $bg = xterm256($c - 40); }
+                elseif ($c >= 100 && $c <= 107) { $bg = xterm256($c - 100 + 8); }
             }
         } elseif ($m[2] === 'H') {
             $p = $m[1] === '' ? [1,1] : array_map('intval', explode(';', $m[1] . ';1'));
@@ -76,7 +90,10 @@ foreach ($tokens as $tok) {
         if ($ch === "\n") { $row++; $col = 0; continue; }
         if ($ch === "\r") { $col = 0; continue; }
         if ($row < $ROWS && $col < $COLS) {
-            $grid[$row][$col] = [$ch, $fg, $bg, $bold];
+            $ink = $fg ?? DEFAULT_FG;
+            $paper = $bg ?? DEFAULT_BG;
+            if ($reverse) { [$ink, $paper] = [$paper, $ink]; }
+            $grid[$row][$col] = [$ch, $dim ? dimmed($ink, $paper) : $ink, $paper, $bold];
         }
         $col++;
     }
@@ -89,7 +106,7 @@ const CELL_H = 15;
 $quarters = array_flip(mb_str_split(' ▗▖▄▝▐▞▟▘▚▌▙▀▜▛█'));
 
 // Blocks are drawn as colours, not with the font: that is what iTerm2, kitty,
-// WezTerm, Ghostty and VS Code do, and a font leaves hairlines between cells.
+// WezTerm and Ghostty do, and a font leaves hairlines between cells.
 $paint = static function (int $mask, string $fg, string $bg): string {
     [$tl, $tr, $bl, $br] = array_map(static fn(int $bit): string => ($mask & $bit) !== 0 ? $fg : $bg, [8, 4, 2, 1]);
     if ($tl === $tr && $bl === $br) {
@@ -107,8 +124,8 @@ foreach ($grid as $cells) {
     foreach ($cells as [$ch, $fg, $bg, $bold]) {
         $mask = $quarters[$ch] ?? null;
         $style = $mask === null
-            ? 'color:' . ($fg ?? '#d8d8d8') . ';background:' . ($bg ?? '#000') . ($bold ? ';font-weight:bold' : '')
-            : 'background:' . $paint($mask, $fg ?? '#d8d8d8', $bg ?? '#000');
+            ? "color:$fg;background:$bg" . ($bold ? ';font-weight:bold' : '')
+            : 'background:' . $paint($mask, $fg, $bg);
         $text = $mask === null ? $ch : '';
         // Left and right halves would stretch over a run, and a glyph outside
         // ASCII can be wider than its cell.

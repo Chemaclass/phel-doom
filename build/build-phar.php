@@ -76,10 +76,18 @@ $phar->startBuffering();
 // while buffering, and 3,000 files then take many minutes.
 $phar->buildFromIterator(new ArrayIterator($files));
 
+$minPhp = ltrim(json_decode((string) file_get_contents($root . '/composer.json'), true)['require']['php'], '>=^~ ');
+
 // Stub maps the PHAR and runs out/main.php, whose own require of
 // ../vendor/autoload.php resolves to phar://phel-doom.phar/vendor/autoload.php.
+// It checks the PHP version first, in syntax any PHP can read: Composer checks
+// it too, but answers with a stack trace.
 $phar->setStub(
     "#!/usr/bin/env php\n<?php\n"
+    . "if (version_compare(PHP_VERSION, '$minPhp', '<')) {\n"
+    . "    fwrite(STDERR, 'phel-doom needs PHP $minPhp or newer. This is PHP ' . PHP_VERSION . \".\\n\");\n"
+    . "    exit(1);\n"
+    . "}\n"
     . "Phar::mapPhar('phel-doom.phar');\n"
     . "require 'phar://phel-doom.phar/out/main.php';\n"
     . "__HALT_COMPILER();\n",
